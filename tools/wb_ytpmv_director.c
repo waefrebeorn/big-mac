@@ -20,6 +20,8 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 #define MAX_CHARS 8
 #define MAX_EVENTS 16384

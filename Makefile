@@ -304,6 +304,11 @@ build/wb_sample_slice: tools/wb_sample_slice.c
 build/wb_bpm_detect: tools/wb_bpm_detect.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
+build/wb_ytpmv_render: build/tools/wb_ytpmv_render.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+# ---- R155 Word splicing arranger ----
+
 # ---- R155 Word splicing arranger ----
 build/wb_word_splice: tools/wb_word_splice.c
 	$(CC) $(CFLAGS) -o $@ $< -lm

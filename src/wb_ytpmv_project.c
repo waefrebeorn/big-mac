@@ -91,7 +91,8 @@ typedef struct {
 } ytpmv_project_t;
 
 /* Initialize a project */
-void ytpmv_project_init(ytpmv_project_t *p) {
+/* Initialize a project */
+static void project_init(ytpmv_project_t *p) {
     memset(p, 0, sizeof(*p));
     p->bpm = 120.0f;
     p->beats_per_bar = 4;
@@ -246,7 +247,7 @@ int ytpmv_export(ytpmv_project_t *p, const char *path) {
 int ytpmv_load(ytpmv_project_t *p, const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
-    ytpmv_project_init(p);
+    project_init(p);
     
     char line[1024];
     int cur_source = -1;

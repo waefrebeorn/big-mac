@@ -91,6 +91,9 @@ build/wb_daw: build/tools/wb_daw.o $(CORE_OBJS)
 build/wb_render: build/tools/wb_render.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ $(LIBS)
 
+build/wb_ytpmv_composite: build/tools/wb_ytpmv_composite.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ $(LIBS)
+
 build/wb_selftest: build/tools/wb_selftest.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ $(LIBS)
 

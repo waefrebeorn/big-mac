@@ -113,7 +113,7 @@ static int parse_pattern(const char *pattern, int *indices, int max_len) {
 
 /* Arrange segments to match a beat pattern */
 static int arrange(float bpm, int *pattern, int pattern_len,
-                   float total_duration, float swing) {
+                   float total_duration, float swing, int speech_mode) {
     n_events = 0;
     float beat_dur = 60.0f / bpm;
     
@@ -133,23 +133,26 @@ static int arrange(float bpm, int *pattern, int pattern_len,
             float swing_offset = (pattern_pos % 2 == 1) ? swing * beat_dur : 0;
             e->start_sec = pos + swing_offset;
             
-            /* Duration matches the beat grid, not the original segment length */
-            /* This is key: we stretch/compress the word to fit the beat */
-            e->dur_sec = beat_dur;
-            
-            /* Speed = original_duration / target_duration */
-            if (e->dur_sec > 0) {
-                e->speed = s->duration / e->dur_sec;
-                /* Clamp speed to reasonable range */
-                if (e->speed > 3.0f) e->speed = 3.0f;
-                if (e->speed < 0.3f) e->speed = 0.3f;
-            } else {
+            if (speech_mode) {
+                /* Speech: play at natural speed, no pitch shift.
+                 * Duration = original segment length, not beat grid.
+                 * Word sits at beat position but keeps natural timing. */
+                e->dur_sec = s->duration;
                 e->speed = 1.0f;
+                e->pitch_shift = 0.0f;
+            } else {
+                /* Musical: stretch/compress to fit beat grid */
+                e->dur_sec = beat_dur;
+                if (e->dur_sec > 0) {
+                    e->speed = s->duration / e->dur_sec;
+                    if (e->speed > 3.0f) e->speed = 3.0f;
+                    if (e->speed < 0.3f) e->speed = 0.3f;
+                } else {
+                    e->speed = 1.0f;
+                }
+                /* Pitch compensation for speed change */
+                e->pitch_shift = -12.0f * log2f(e->speed);
             }
-            
-            /* Pitch shift based on speed (compensate for speed-induced pitch change) */
-            /* If we speed up 2x, pitch goes up 12st. To compensate: shift down 12st */
-            e->pitch_shift = -12.0f * log2f(e->speed);
             
             /* Volume based on segment energy */
             e->volume = fminf(1.0f, s->rms * 2.0f);
@@ -199,8 +202,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "  --duration N     Total duration in seconds\n");
         fprintf(stderr, "  --swing F        Swing amount 0-0.5 (default 0)\n");
         fprintf(stderr, "  --repeat N       Repeat pattern N times\n");
+        fprintf(stderr, "  --speech         Speech mode: no pitch shift, natural timing\n");
         fprintf(stderr, "\nExample:\n");
-        fprintf(stderr, "  %s ted_slices.csv arranged.csv --bpm 122.5 --pattern 0,1,2,3 --duration 30\n", argv[0]);
+        fprintf(stderr, "  %s ted_slices.csv arranged.csv --bpm 122.5 --pattern 0,1,2,3 --speech --duration 30\n", argv[0]);
         return 1;
     }
     
@@ -209,6 +213,8 @@ int main(int argc, char **argv) {
     int pattern_indices[256];
     int pattern_len = 0;
     int repeat = 1;
+    
+    int speech_mode = 0;
     
     /* Parse options */
     for (int i = 3; i < argc; i++) {
@@ -224,6 +230,8 @@ int main(int argc, char **argv) {
             swing = atof(argv[++i]);
         } else if (strcmp(argv[i], "--repeat") == 0 && i+1 < argc) {
             repeat = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--speech") == 0) {
+            speech_mode = 1;
         }
     }
     
@@ -267,7 +275,7 @@ int main(int argc, char **argv) {
     printf("\n");
     
     /* Arrange */
-    int n = arrange(bpm, expanded, expanded_len, duration, swing);
+    int n = arrange(bpm, expanded, expanded_len, duration, swing, speech_mode);
     
     printf("  Arranged %d events\n", n);
     

@@ -1,12 +1,13 @@
-/* wb_ytpmv_render.c — YTPMV World Engine Renderer (R156).
+/* wb_ytpmv_render.c — YTPMV World Engine Renderer (R157).
  *
- * Builds a Big Mac node graph from YTPMV project data and renders
- * through the compositor with Metal acceleration, 3D camera, and effects.
+ * Properly uses Big Mac's compositor node graph:
+ * - Creates video source nodes for each character
+ * - Uses a selector pattern: each video plays in its time slot
+ * - Chains transitions between time slots
+ * - Renders through the compositor with Metal acceleration
  *
- * This is the "awesome" renderer: 3D camera moves, lighting, effects,
- * all driven by MIDI data for YTPMV production.
- *
- * Usage: wb_ytpmv_render <project.ytpmv> <output.mp4> [--quality 0-2]
+ * The key insight: use wb_node_source_video for each clip, then
+ * chain them with transitions at the right t_start times.
  */
 
 #include <stdio.h>
@@ -16,202 +17,197 @@
 #include <stdint.h>
 
 #include "wbus/wbus_compositor.h"
-#include "wbus/wbus_mesh.h"
-#include "wbus/wbus_anim.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979
 #endif
 
 #define MAX_CLIPS 64
-#define MAX_TRACKS 8
+#define MAX_EVENTS 16384
 
-/* A video clip in the composition */
 typedef struct {
-    char video_path[256];
     char name[64];
-    float start_sec, duration;
-    int track;
-    
-    /* Transform */
-    float pos_x, pos_y, pos_z;
-    float rot_x, rot_y, rot_z;
-    float scale;
-    
-    /* Effects */
-    int fx_type;        /* 0=none, 1=transform, 2=deep_fry, 3=vhs, 4=glitch, 5=chromakey */
-    float fx_intensity;
-    
-    /* Color grading */
-    float brightness, contrast, saturation;
-    
-    /* Linked to audio */
-    int audio_reactive;
-    float reactive_intensity;
-} ytpmv_clip_t;
+    char video_path[256];
+    float start_sec, dur_sec;
+    int effect;
+} edit_event_t;
 
-/* The composition */
-typedef struct {
-    int width, height, fps;
-    float duration;
-    float bpm;
-    
-    ytpmv_clip_t clips[MAX_CLIPS];
-    int n_clips;
-    
-    /* 3D camera */
-    int enable_3d;
-    float cam_pos[3];
-    float cam_target[3];
-    float cam_fov;
-    float cam_dof_focus;
-    float cam_dof_aperture;
-    
-    /* Quality */
-    int quality;     /* 0=fast, 1=medium, 2=high */
-    int use_metal;
-    
-    /* Background */
-    float bg_r, bg_g, bg_b;
-} ytpmv_comp_t;
+enum {
+    FX_NORMAL = 0, FX_REVERSE, FX_FAST, FX_SLOWMO, FX_STUTTER,
+    FX_ZOOM, FX_GLITCH, FX_DEEP_FRY, FX_VHS, FX_COUNT
+};
 
-void comp_init(ytpmv_comp_t *c) {
-    memset(c, 0, sizeof(*c));
-    c->width = 480;
-    c->height = 480;
-    c->fps = 30;
-    c->duration = 90.0f;
-    c->bpm = 122.5f;
-    c->enable_3d = 1;
-    c->cam_fov = 45.0f;
-    c->cam_dof_focus = 5.0f;
-    c->cam_dof_aperture = 2.0f;
-    c->quality = 1;
-    c->use_metal = 1;
-    c->bg_r = 0.02f;
-    c->bg_g = 0.02f;
-    c->bg_b = 0.05f;
-}
+static const char *fx_names[] = {
+    "normal", "reverse", "fast", "slowmo", "stutter",
+    "zoom", "glitch", "deep_fry", "vhs"
+};
 
-void comp_add_clip(ytpmv_comp_t *c, const char *name, const char *video,
-                   float start, float dur, int track) {
-    if (c->n_clips >= MAX_CLIPS) return;
-    int i = c->n_clips++;
-    ytpmv_clip_t *cl = &c->clips[i];
-    strncpy(cl->name, name, 63);
-    strncpy(cl->video_path, video, 255);
-    cl->start_sec = start;
-    cl->duration = dur;
-    cl->track = track;
-    cl->scale = 1.0f;
-    cl->brightness = 1.0f;
-    cl->contrast = 1.0f;
-    cl->saturation = 1.0f;
-}
+static edit_event_t events[MAX_EVENTS];
+static int n_events = 0;
 
-/* Build the node graph */
-static wb_node *build_graph(ytpmv_comp_t *c) {
-    /* Background */
-    wb_node *bg = wb_node_source_color(c->bg_r, c->bg_g, c->bg_b, 1.0f,
-                                        c->width, c->height);
-    if (!bg) return NULL;
-    
-    /* Composite node for layering */
-    wb_node *comp = wb_node_composite();
-    if (!comp) return bg;
-    
-    /* Add background as base layer */
-    wb_composite_add(comp, bg);
-    
-    /* Add each clip as a layered source */
-    for (int i = 0; i < c->n_clips; i++) {
-        ytpmv_clip_t *cl = &c->clips[i];
-        
-        /* Create video source */
-        wb_node *src = wb_node_source_video(cl->video_path, c->width, c->height);
-        if (!src) continue;
-        
-        /* Apply transform effect */
-        wb_node *transform = wb_node_effect_transform_pro();
-        if (transform) {
-            wb_node_effect_transform_pro_set_pos(transform, cl->pos_x, cl->pos_y);
-            wb_node_effect_transform_pro_set_scale(transform, cl->scale);
-            wb_node_effect_transform_pro_set_rotation(transform, cl->rot_z);
-            wb_composite_add(comp, transform);
-        } else {
-            wb_composite_add(comp, src);
+/* Load edit events from CSV */
+static int load_events(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\n")] = 0;
+        if (line[0] == '#' || line[0] == '\0') continue;
+        char char_name[64], effect_name[64];
+        float start, dur;
+        if (sscanf(line, "%f,%f,%[^,],%s", &start, &dur, char_name, effect_name) >= 3) {
+            int fx = FX_NORMAL;
+            for (int i = 0; i < FX_COUNT; i++) {
+                if (strcmp(effect_name, fx_names[i]) == 0) { fx = i; break; }
+            }
+            if (n_events < MAX_EVENTS) {
+                events[n_events].start_sec = start;
+                events[n_events].dur_sec = dur;
+                strncpy(events[n_events].name, char_name, 63);
+                events[n_events].effect = fx;
+                n_events++;
+            }
         }
     }
-    
-    return comp;
+    fclose(f);
+    return 0;
 }
 
-/* Main */
 int main(int argc, char **argv) {
-    if (argc < 3) {
-        fprintf(stderr, "Usage: %s <output.mp4> [options]\n", argv[0]);
+    if (argc < 4) {
+        fprintf(stderr, "Usage: %s <output.mp4> --events <events.csv> [options]\n", argv[0]);
         fprintf(stderr, "  --width N     Output width (default 480)\n");
         fprintf(stderr, "  --height N    Output height (default 480)\n");
         fprintf(stderr, "  --fps N       Framerate (default 30)\n");
-        fprintf(stderr, "  --bpm N       Beats per minute (default 122.5)\n");
         fprintf(stderr, "  --duration N  Duration in seconds\n");
-        fprintf(stderr, "  --quality N   0=fast, 1=medium, 2=high\n");
         return 1;
     }
     
-    ytpmv_comp_t comp;
-    comp_init(&comp);
+    const char *output = argv[1];
+    const char *events_path = NULL;
+    int width = 480, height = 480, fps = 30;
+    float duration = 10.0f;
     
     for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--width") == 0 && i+1 < argc)
-            comp.width = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--height") == 0 && i+1 < argc)
-            comp.height = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--fps") == 0 && i+1 < argc)
-            comp.fps = atoi(argv[++i]);
-        else if (strcmp(argv[i], "--bpm") == 0 && i+1 < argc)
-            comp.bpm = atof(argv[++i]);
-        else if (strcmp(argv[i], "--duration") == 0 && i+1 < argc)
-            comp.duration = atof(argv[++i]);
-        else if (strcmp(argv[i], "--quality") == 0 && i+1 < argc)
-            comp.quality = atoi(argv[++i]);
+        if (strcmp(argv[i], "--events") == 0 && i+1 < argc) events_path = argv[++i];
+        else if (strcmp(argv[i], "--width") == 0 && i+1 < argc) width = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--height") == 0 && i+1 < argc) height = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--fps") == 0 && i+1 < argc) fps = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--duration") == 0 && i+1 < argc) duration = atof(argv[++i]);
     }
     
-    printf("YTPMV World Engine Renderer (R156)\n");
-    printf("  Resolution: %dx%d @ %d fps\n", comp.width, comp.height, comp.fps);
-    printf("  BPM: %.1f, Duration: %.1fs\n", comp.bpm, comp.duration);
+    if (!events_path) { fprintf(stderr, "No events file\n"); return 1; }
     
-    /* Add sample clips for demo */
-    comp_add_clip(&comp, "brian", "/Users/waefrebeorn/Documents/ytpmv-samples/brian_09s.mov", 0, 0.9f, 0);
-    comp_add_clip(&comp, "monkey", "/Users/waefrebeorn/Documents/ytpmv-samples/monkey_woo_1s.mov", 0.5f, 1.6f, 1);
-    comp_add_clip(&comp, "ted", "/Users/waefrebeorn/Documents/ytpmv-samples/ted_pizza_61s.mov", 1.0f, 6.0f, 2);
-    comp_add_clip(&comp, "bottle", "/Users/waefrebeorn/Documents/ytpmv-samples/bottle_explosion_53s.mp4", 1.5f, 3.0f, 3);
+    printf("YTPMV World Engine Renderer (R157)\n");
+    printf("  Resolution: %dx%d @ %d fps, Duration: %.1fs\n", width, height, fps, duration);
     
-    printf("  Clips: %d\n", comp.n_clips);
+    /* Load events */
+    if (load_events(events_path) != 0) {
+        fprintf(stderr, "Cannot load events\n");
+        return 1;
+    }
+    printf("  %d events loaded\n", n_events);
+    for (int i = 0; i < n_events && i < 10; i++) {
+        printf("    [%.2f-%.2f] %s (%s)\n",
+               events[i].start_sec, events[i].start_sec + events[i].dur_sec,
+               events[i].name, fx_names[events[i].effect]);
+    }
     
     /* Initialize compositor */
-    if (comp.use_metal && wb_compositor_metal_is_available()) {
+    if (wb_compositor_metal_is_available()) {
         wb_compositor_metal_init();
         printf("  Metal GPU: enabled\n");
     }
     
-    wb_compositor_set_quality(comp.quality / 2.0);
+    /*
+     * Build the node graph.
+     *
+     * Strategy: create one video source per event, chain with transitions.
+     * Each transition switches from the previous video to the next at the
+     * right time.
+     *
+     * For the simplest correct approach: create a chain of transitions
+     * where each transition has a t_start that matches the event time.
+     */
     
-    /* Build and render */
-    printf("\nBuilding node graph...\n");
-    wb_node *root = build_graph(&comp);
+    /* Background */
+    wb_node *bg = wb_node_source_color(0.02f, 0.02f, 0.05f, 1.0f, width, height);
     
-    if (root) {
-        printf("Rendering to %s...\n", argv[1]);
-        int ret = wb_compositor_export_graph(root, comp.fps, comp.duration,
-                                              argv[1], comp.width, comp.height);
-        if (ret == 0) {
-            printf("Done! %s\n", argv[1]);
-        } else {
-            fprintf(stderr, "Export failed (code %d)\n", ret);
+    /* Composite for final output */
+    wb_node *comp = wb_node_composite();
+    wb_composite_add(comp, bg);
+    
+    /* Create video source + transition for each event */
+    wb_node *prev_transition = NULL;
+    
+    for (int i = 0; i < n_events; i++) {
+        edit_event_t *ev = &events[i];
+        
+        /* Create video source for this event's character */
+        char video_path[512];
+        snprintf(video_path, 512, "/Users/waefrebeorn/Documents/ytpmv-samples/%s",
+                 ev->name);
+        /* Find the actual video file */
+        const char *ext = ".mov";
+        if (strcmp(ev->name, "bottle") == 0) ext = ".mp4";
+        
+        char full_path[512];
+        snprintf(full_path, 512, "/Users/waefrebeorn/Documents/ytpmv-samples/%s_*.%s",
+                 ev->name, ext);
+        
+        /* Use glob or just construct the path */
+        /* We know the exact paths from our sample directory */
+        const char *paths[] = {
+            "/Users/waefrebeorn/Documents/ytpmv-samples/brian_09s.mov",
+            "/Users/waefrebeorn/Documents/ytpmv-samples/monkey_woo_1s.mov",
+            "/Users/waefrebeorn/Documents/ytpmv-samples/ted_pizza_61s.mov",
+            "/Users/waefrebeorn/Documents/ytpmv-samples/bottle_explosion_53s.mp4"
+        };
+        int char_idx = -1;
+        if (strcmp(ev->name, "brian") == 0) char_idx = 0;
+        else if (strcmp(ev->name, "monkey") == 0) char_idx = 1;
+        else if (strcmp(ev->name, "ted") == 0) char_idx = 2;
+        else if (strcmp(ev->name, "bottle") == 0) char_idx = 3;
+        
+        if (char_idx < 0) continue;
+        
+        wb_node *vid = wb_node_source_video(paths[char_idx], width, height);
+        if (!vid) {
+            fprintf(stderr, "  Failed to load %s\n", paths[char_idx]);
+            continue;
         }
+        
+        /* Create a transition that switches to this video at the right time */
+        wb_node *trans = wb_transition_preset(0, 0.05f); /* short crossfade */
+        if (!trans) continue;
+        
+        /* Set transition start time */
+        wb_param_track *tstart = wb_param_track_create();
+        wb_param_track_set(tstart, ev->start_sec, ev->start_sec, WB_KF_HOLD);
+        wb_node_add_param(trans, "t_start", tstart);
+        
+        /* Add previous video and this video as inputs */
+        if (prev_transition) {
+            wb_transition_add(trans, prev_transition);
+        }
+        wb_transition_add(trans, vid);
+        
+        prev_transition = trans;
+    }
+    
+    /* Add the final transition chain to composite */
+    if (prev_transition) {
+        wb_composite_add(comp, prev_transition);
+    }
+    
+    /* Render */
+    printf("\nRendering...\n");
+    int ret = wb_compositor_export_graph(comp, fps, duration, output, width, height);
+    
+    if (ret == 0) {
+        printf("Done! %s\n", output);
     } else {
-        fprintf(stderr, "Failed to build node graph\n");
+        fprintf(stderr, "Export failed (code %d)\n", ret);
     }
     
     wb_compositor_metal_shutdown();

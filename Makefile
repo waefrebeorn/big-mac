@@ -313,8 +313,11 @@ build/wb_ytpmv_render: build/tools/wb_ytpmv_render.o $(CORE_OBJS)
 build/wb_word_splice: tools/wb_word_splice.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
+# ---- R157 Sentence mixer ----
+build/wb_sentence_mix: tools/wb_sentence_mix.c
+	$(CC) $(CFLAGS) -o $@ $< -lm
+
 # ---- R154 YTPMV project model + video director ----
-build/wb_ytpmv_director: tools/wb_ytpmv_director.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
 # ---- R143 YTPMV v2 tool (multi-sample, formant-preserving) ----

@@ -131,6 +131,14 @@ wb_video_decoder *wb_video_decoder_open_scaled(const char *path, int target_w, i
                                  d->codec_ctx->pix_fmt,
                                  tw, th,
                                  AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+    if (!d->sws_ctx) {
+        fprintf(stderr, "wb_video: sws_getContext failed for %dx%d -> %dx%d\n",
+                d->codec_ctx->width, d->codec_ctx->height, tw, th);
+        avcodec_free_context(&d->codec_ctx);
+        avformat_close_input(&d->fmt_ctx);
+        free(d);
+        return NULL;
+    }
     d->current_time = 0.0;
     d->eof = 0;
     return d;

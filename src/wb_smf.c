@@ -1,8 +1,14 @@
-/* wb_smf.c — R074 hop 115 (G-SF061): Standard MIDI File (SMF) loader.
+/* wb_smf.c -- R074 hop 115 (G-SF061): Standard MIDI File loader.
  *
  * Parses type-0/1 .mid files into wb_note arrays (seconds-based).
- * Supports running status, tempo map (first tempo event), note-on/off
- * pairing, multi-track merge. Pure C11, stdlib only.
+ * Supports running status, full tempo map, note-on/off pairing,
+ * multi-track merge. Pure C11, stdlib only.
+ *
+ * R158 fix: two-pass parsing. Pass 1 collects tempo map (absolute ticks
+ * across ALL tracks). Pass 2 stores notes as absolute ticks. After parsing,
+ * ticks are converted to seconds using the full tempo map -- previously
+ * sec_per_tick was updated inline, causing notes before a tempo change to
+ * be converted with the wrong tempo and destroying timing.
  */
 #include "wbus/wbus_smf.h"
 #include <stdlib.h>
@@ -52,6 +58,39 @@ struct wb_smf {
     int      tpqn;         /* ticks per quarter note */
 };
 
+/* Tempo map entry: a tempo change at an absolute tick */
+typedef struct {
+    uint32_t tick;
+    double   sec_per_tick;  /* from this tick onward */
+} tempo_entry;
+
+#define SMF_MAX_TEMPO 32
+
+/* Intermediate note stored as absolute ticks */
+typedef struct {
+    uint32_t start_tick;
+    uint32_t end_tick;
+    uint8_t  pitch;
+    uint8_t  vel;
+} raw_note;
+
+static double tick_to_sec(uint32_t tick, const tempo_entry *tm, int ntm) {
+    /* Walk tempo map: sum time for each segment between tempo changes */
+    double sec = 0.0;
+    uint32_t prev = 0;
+    double spt = 60.0 / (120.0 * 480); /* default 120 BPM, overridden by map */
+    int idx = 0;
+    for (int i = 0; i < ntm; i++) {
+        if (tick <= tm[i].tick) break;
+        sec += (double)(tm[i].tick - prev) * spt;
+        prev = tm[i].tick;
+        spt = tm[i].sec_per_tick;
+        idx = i + 1;
+    }
+    sec += (double)(tick - prev) * spt;
+    return sec;
+}
+
 wb_smf *wb_smf_load(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -72,6 +111,11 @@ wb_smf *wb_smf_load(const char *path) {
     if (!sm->notes) { free(sm); free(buf); return NULL; }
     sm->tempo_bpm = 120.0;
 
+    /* Tempo map */
+    tempo_entry tmap[SMF_MAX_TEMPO];
+    int ntmap = 0;
+    double cur_spt = 60.0 / (sm->tempo_bpm * 480); /* placeholder tpqn */
+
     smf_rd r = { buf, (size_t)sz, 0 };
     uint32_t chunk_id, chunk_len;
     if (rd_u32(&r, &chunk_id) ||
@@ -82,33 +126,27 @@ wb_smf *wb_smf_load(const char *path) {
         goto fail;
     if (div & 0x8000u) goto fail;          /* SMPTE time unsupported */
     sm->tpqn = div > 0 ? div : 480;
+    cur_spt = 60.0 / (sm->tempo_bpm * sm->tpqn);
     r.pos += (chunk_len - 6);              /* skip rest of header */
 
-    double sec_per_tick = 60.0 / (sm->tempo_bpm * sm->tpqn);
-
+    /* === PASS 1: collect tempo map from ALL tracks === */
+    size_t save_pos = r.pos;
     for (uint16_t tk = 0; tk < ntrks; tk++) {
         if (rd_u32(&r, &chunk_id) || chunk_id != 0x4D54726Bu /* MTrk */ ||
             rd_u32(&r, &chunk_len)) break;
         size_t trk_end = r.pos + chunk_len;
-        double ticks = 0;                  /* running absolute tick */
-        uint32_t run_status = 0;
-        /* active note-ons for pairing: pitch -> (start_tick, vel) */
-        struct { double t; uint8_t vel; } on[128][16];
-        memset(on, 0, sizeof on);
-
+        uint32_t abs_tick = 0;
         while (r.pos < trk_end) {
             uint32_t delta;
             if (rd_vlq(&r, &delta)) break;
-            ticks += delta;
+            abs_tick += delta;
             uint32_t st;
             if (rd_u8(&r, &st)) break;
-            if (!(st & 0x80u)) {           /* running status */
+            if (!(st & 0x80u)) {           /* running status: re-read */
                 if (r.pos == 0) break;
-                r.pos--;                   /* push back */
-                st = run_status;
-                if (!st) break;
-            } else if (st < 0xF0u) {
-                run_status = st;
+                r.pos--;
+                /* re-read the status */
+                if (rd_u8(&r, &st)) break;
             }
             if (st == 0xFFu) {             /* meta */
                 uint32_t type;
@@ -119,13 +157,87 @@ wb_smf *wb_smf_load(const char *path) {
                     uint32_t us_qn = ((uint32_t)r.d[r.pos] << 16) |
                                      ((uint32_t)r.d[r.pos+1] << 8) |
                                       r.d[r.pos+2];
-                    sm->tempo_bpm = 60000000.0 / us_qn;
-                    sec_per_tick = 60.0 / (sm->tempo_bpm * sm->tpqn);
+                    double bpm = 60000000.0 / us_qn;
+                    double spt = 60.0 / (bpm * sm->tpqn);
+                    if (ntmap < SMF_MAX_TEMPO) {
+                        tmap[ntmap].tick = abs_tick;
+                        tmap[ntmap].sec_per_tick = spt;
+                        ntmap++;
+                    }
+                    if (ntmap == 1) sm->tempo_bpm = bpm; /* first tempo */
                 }
                 r.pos += mlen;
                 continue;
             }
-            if ((st & 0xF0u) == 0xF0u) {   /* sysex — skip length byte */
+            if ((st & 0xF0u) == 0xF0u) {   /* sysex */
+                uint32_t mlen;
+                if (rd_vlq(&r, &mlen)) break;
+                r.pos += mlen;
+                continue;
+            }
+            /* Skip data bytes for channel messages */
+            uint32_t d1;
+            if (rd_u8(&r, &d1)) break;
+            if ((st & 0xF0u) != 0xC0 && (st & 0xF0u) != 0xD0) {
+                uint32_t d2;
+                if (rd_u8(&r, &d2)) break;
+            }
+        }
+        r.pos = trk_end;
+    }
+
+    /* Sort tempo map by tick (should already be in order) */
+    for (int i = 1; i < ntmap; i++) {
+        tempo_entry tmp = tmap[i];
+        int j = i - 1;
+        while (j >= 0 && tmap[j].tick > tmp.tick) { tmap[j+1] = tmap[j]; j--; }
+        tmap[j+1] = tmp;
+    }
+
+    /* If no tempo event found, add default at tick 0 */
+    if (ntmap == 0) {
+        tmap[0].tick = 0;
+        tmap[0].sec_per_tick = 60.0 / (sm->tempo_bpm * sm->tpqn);
+        ntmap = 1;
+    }
+
+    /* === PASS 2: collect notes as absolute ticks === */
+    raw_note *raw = malloc(SMF_MAX_NOTES * sizeof(raw_note));
+    int nraw = 0;
+
+    r.pos = save_pos;
+    for (uint16_t tk = 0; tk < ntrks; tk++) {
+        if (rd_u32(&r, &chunk_id) || chunk_id != 0x4D54726Bu /* MTrk */ ||
+            rd_u32(&r, &chunk_len)) break;
+        size_t trk_end = r.pos + chunk_len;
+        uint32_t abs_tick = 0;
+        uint32_t run_status = 0;
+        struct { uint32_t tick; uint8_t vel; uint8_t active; } on[128][16];
+        memset(on, 0, sizeof on);
+
+        while (r.pos < trk_end) {
+            uint32_t delta;
+            if (rd_vlq(&r, &delta)) break;
+            abs_tick += delta;
+            uint32_t st;
+            if (rd_u8(&r, &st)) break;
+            if (!(st & 0x80u)) {           /* running status */
+                if (r.pos == 0) break;
+                r.pos--;                   /* push back */
+                st = run_status;
+                if (!st) break;
+            } else if (st < 0xF0u) {
+                run_status = st;
+            }
+            if (st == 0xFFu) {             /* meta — skip (already parsed) */
+                uint32_t type;
+                if (rd_u8(&r, &type)) break;
+                uint32_t mlen;
+                if (rd_vlq(&r, &mlen)) break;
+                r.pos += mlen;
+                continue;
+            }
+            if ((st & 0xF0u) == 0xF0u) {   /* sysex */
                 uint32_t mlen;
                 if (rd_vlq(&r, &mlen)) break;
                 r.pos += mlen;
@@ -138,30 +250,42 @@ wb_smf *wb_smf_load(const char *path) {
             if (two_byte && rd_u8(&r, &d2)) break;
             if (hi == 0x90u && d2 > 0) {   /* note on */
                 if (ch >= 16 || d1 > 127) continue;
-                on[d1][ch].t = ticks * sec_per_tick;
+                on[d1][ch].tick = abs_tick;
                 on[d1][ch].vel = (uint8_t)d2;
+                on[d1][ch].active = 1;
             } else if (hi == 0x80u ||
                        (hi == 0x90u && d2 == 0)) {   /* note off */
-                if (ch >= 16 || d1 > 127 || !on[d1][ch].vel) continue;
-                double t0 = on[d1][ch].t;
-                double dur = ticks * sec_per_tick - t0;
-                if (dur <= 0) dur = 0.01;
-                if (sm->nnotes < SMF_MAX_NOTES) {
-                    wb_note *n = &sm->notes[sm->nnotes++];
-                    n->start = t0;
-                    n->dur   = dur;
-                    n->pitch = (uint8_t)d1;
-                    n->vel   = on[d1][ch].vel;
-                    n->mod   = 0;
-                    n->atouch= 0;
+                if (ch >= 16 || d1 > 127 || !on[d1][ch].active) continue;
+                if (nraw < SMF_MAX_NOTES) {
+                    raw[nraw].start_tick = on[d1][ch].tick;
+                    raw[nraw].end_tick   = abs_tick;
+                    raw[nraw].pitch      = (uint8_t)d1;
+                    raw[nraw].vel        = on[d1][ch].vel;
+                    nraw++;
                 }
-                on[d1][ch].vel = 0;
-                double end_s = t0 + dur;
-                if (end_s > sm->duration) sm->duration = end_s;
+                on[d1][ch].active = 0;
             }
         }
-        r.pos = trk_end;                   /* tolerate truncated tracks */
+        r.pos = trk_end;
     }
+
+    /* === Convert ticks to seconds using full tempo map === */
+    for (int i = 0; i < nraw; i++) {
+        double t0 = tick_to_sec(raw[i].start_tick, tmap, ntmap);
+        double t1 = tick_to_sec(raw[i].end_tick, tmap, ntmap);
+        double dur = t1 - t0;
+        if (dur <= 0) dur = 0.01;
+        wb_note *n = &sm->notes[sm->nnotes++];
+        n->start = t0;
+        n->dur   = dur;
+        n->pitch = raw[i].pitch;
+        n->vel   = raw[i].vel;
+        n->mod   = 0;
+        n->atouch= 0;
+        if (t1 > sm->duration) sm->duration = t1;
+    }
+
+    free(raw);
     free(buf);
     return sm;
 fail:

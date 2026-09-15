@@ -4882,6 +4882,459 @@ printf("\n%d checks, %d failures\n", checks, failures);
     printf("\n%d checks, %d failures\n", checks, failures);
 }
 
+/* ---- R143 YTPMV engine tests --------------------------------------------- */
+
+/* Test 1: Vowel detection on synthetic audio (verifies energy threshold fix) */
+static void test_ytpmv_find_vowels(void) {
+    printf("test_ytpmv_find_vowels\n");
+    /* 1 second of 400 Hz sine + harmonic: vowel-like (strong energy, moderate ZCR) */
+    float sr = 44100.0f;
+    int n = 44100;
+    float *audio = (float *)calloc(n, sizeof(float));
+    CHECK(audio != NULL, "ytpmv: allocated synthetic audio");
+    if (!audio) return;
+
+    /* Use single 400Hz sine: ZCR = 400/(44100/2) ≈ 0.018, pitch ≈ 400Hz */
+    /* (ZCR-based pitch detection works for monophonic signals) */
+    for (int i = 0; i < n; i++)
+        audio[i] = 0.5f * sinf(2.0f * M_PI * 400.0f * i / sr);
+
+    wb_ytpmv_vowel_segment segs[16];
+    int found = wb_ytpmv_find_vowels(audio, n, 1, sr, segs, 16);
+    CHECK(found > 0, "ytpmv: detected vowel segments in sine wave");
+    if (found > 0) {
+        printf("         found %d segments, first: t=%.3f dur=%.3f midi=%d\n",
+               found, segs[0].start_time, segs[0].duration, segs[0].midi_note);
+        CHECK(segs[0].duration >= 0.05f, "ytpmv: segment duration >= 50ms");
+        CHECK(segs[0].midi_note > 0, "ytpmv: valid MIDI note detected");
+    }
+    free(audio);
+}
+
+/* Test 2: Multi-sample bank add/select (verifies closest-root selection) */
+static void test_ytpmv_bank_select(void) {
+    printf("test_ytpmv_bank_select\n");
+    wb_ytpmv_bank bank;
+    wb_ytpmv_bank_init(&bank);
+
+    /* Add samples at different root pitches (simulating multi-sample instrument) */
+    wb_ytpmv_bank_add(&bank, "low_C", 0.0f, 0.2f, 130.81f);   /* C3 = MIDI 48 */
+    wb_ytpmv_bank_add(&bank, "mid_G", 0.0f, 0.2f, 196.00f);   /* G3 = MIDI 55 */
+    wb_ytpmv_bank_add(&bank, "high_C", 0.0f, 0.2f, 261.63f);  /* C4 = MIDI 60 */
+    CHECK(bank.n_samples == 3, "ytpmv: added 3 samples to bank");
+
+    /* Select closest sample for MIDI 57 (should be mid_G=55, dist=2) */
+    float ratio = 1.0f;
+    int idx = wb_ytpmv_bank_select(&bank, 57, &ratio);
+    CHECK(idx == 1, "ytpmv: selected closest root (mid_G for MIDI 57)");
+    CHECK(ratio > 1.0f && ratio < 1.3f, "ytpmv: reasonable pitch ratio for ~2 st shift");
+
+    /* Select for MIDI 48 (exact match) */
+    ratio = 999.0f;
+    idx = wb_ytpmv_bank_select(&bank, 48, &ratio);
+    CHECK(idx == 0, "ytpmv: exact match for MIDI 48");
+    CHECK(fabsf(ratio - 1.0f) < 0.01f, "ytpmv: ratio ~1.0 for exact match");
+}
+
+/* Test 3: Engine process with events (verifies min_clip_duration fix) */
+static void test_ytpmv_engine_process(void) {
+    printf("test_ytpmv_engine_process\n");
+    wb_ytpmv_engine engine;
+    wb_ytpmv_engine_init(&engine);
+
+    /* Add multi-sample bank */
+    wb_ytpmv_bank_add(&engine.sample_bank, "low", 0.0f, 0.2f, 130.81f);  /* C3 */
+    wb_ytpmv_bank_add(&engine.sample_bank, "mid", 0.0f, 0.2f, 261.63f);  /* C4 */
+    wb_ytpmv_bank_add(&engine.sample_bank, "high", 0.0f, 0.2f, 523.25f); /* C5 */
+
+    /* Add arrangement notes */
+    engine.arrangement.n_notes = 3;
+    engine.arrangement.notes[0] = (wb_ytpmv_note){0.0f, 0.1f, 60, 100, 0, 0, 1.0f, 1.0f};
+    engine.arrangement.notes[1] = (wb_ytpmv_note){0.2f, 0.15f, 64, 100, 0, 0, 1.0f, 1.0f};
+    engine.arrangement.notes[2] = (wb_ytpmv_note){0.5f, 0.08f, 67, 100, 0, 0, 1.0f, 1.0f};
+
+    wb_ytpmv_engine_process(&engine);
+
+    CHECK(engine.arrangement.notes[0].sample_index >= 0, "ytpmv: note 0 assigned sample");
+    CHECK(engine.arrangement.notes[0].pitch_ratio > 0, "ytpmv: note 0 has valid ratio");
+
+    /* Verify min_clip_duration is short enough for YTPMV (0.05s) */
+    CHECK(engine.min_clip_duration <= 0.05f, "ytpmv: min_clip_duration <= 50ms");
+
+    /* Test rendering */
+    wb_ytpmv_engine_render(&engine);
+    CHECK(engine.audio_buffer != NULL, "ytpmv: render produced audio buffer");
+    CHECK(engine.audio_frames > 0, "ytpmv: render produced audio frames");
+
+    /* Verify audio has content (not silence) */
+    if (engine.audio_buffer && engine.audio_frames > 0) {
+        float energy = 0;
+        for (int i = 0; i < engine.audio_frames; i++) {
+            energy += engine.audio_buffer[i] * engine.audio_buffer[i];
+        }
+        energy /= engine.audio_frames;
+        CHECK(energy > 0.0001f, "ytpmv: rendered audio has energy");
+    }
+
+    /* Cleanup */
+    if (engine.audio_buffer) free(engine.audio_buffer);
+}
+
+/* Test 4b: Engine render with real sample audio */
+static void test_ytpmv_engine_render_audio(void) {
+    printf("test_ytpmv_engine_render_audio\n");
+    wb_ytpmv_engine engine;
+    wb_ytpmv_engine_init(&engine);
+    
+    /* Create a test WAV file with a sine wave */
+    const char *test_wav = "/tmp/ytpmv_test_sample.wav";
+    int n_frames = 4410; /* 100ms at 44100Hz */
+    float *test_audio = malloc(n_frames * sizeof(float));
+    for (int i = 0; i < n_frames; i++) {
+        test_audio[i] = sinf(2.0f * M_PI * 440.0f * i / 44100.0f) * 0.5f;
+    }
+    /* Write as 16-bit WAV */
+    FILE *f = fopen(test_wav, "wb");
+    if (f) {
+        int data_size = n_frames * 2;
+        int file_size = 44 + data_size;
+        fwrite("RIFF", 1, 4, f);
+        int32_t v = file_size - 8; fwrite(&v, 4, 1, f);
+        fwrite("WAVE", 1, 4, f);
+        fwrite("fmt ", 1, 4, f); v = 16; fwrite(&v, 4, 1, f);
+        int16_t w = 1; fwrite(&w, 2, 1, f);
+        w = 1; fwrite(&w, 2, 1, f);
+        v = 44100; fwrite(&v, 4, 1, f);
+        v = 44100 * 2; fwrite(&v, 4, 1, f);
+        w = 2; fwrite(&w, 2, 1, f);
+        w = 16; fwrite(&w, 2, 1, f);
+        fwrite("data", 1, 4, f);
+        v = data_size; fwrite(&v, 4, 1, f);
+        for (int i = 0; i < n_frames; i++) {
+            int16_t s = (int16_t)(test_audio[i] * 32767.0f);
+            fwrite(&s, 2, 1, f);
+        }
+        fclose(f);
+    }
+    free(test_audio);
+    
+    /* Add sample pointing to our test WAV */
+    wb_ytpmv_bank_add(&engine.sample_bank, test_wav, 0.0f, 0.1f, 440.0f);
+    
+    /* Load the sample audio */
+    int ret = wb_ytpmv_bank_load_sample(&engine.sample_bank, 0, "/Users/waefrebeorn/.local/bin/ffmpeg");
+    CHECK(ret == 0, "ytpmv: loaded sample audio from WAV");
+    CHECK(engine.sample_bank.samples[0].audio_data != NULL, "ytpmv: sample has audio data");
+    CHECK(engine.sample_bank.samples[0].audio_frames > 0, "ytpmv: sample has frames");
+    
+    /* Add a note */
+    engine.arrangement.n_notes = 1;
+    engine.arrangement.notes[0] = (wb_ytpmv_note){0.0f, 0.1f, 69, 100, 0, 0, 1.0f, 1.0f};
+    
+    wb_ytpmv_engine_process(&engine);
+    wb_ytpmv_engine_render(&engine);
+    
+    CHECK(engine.audio_buffer != NULL, "ytpmv: render with sample produced buffer");
+    CHECK(engine.audio_frames > 0, "ytpmv: render with sample produced frames");
+    
+    /* Verify audio energy */
+    if (engine.audio_buffer && engine.audio_frames > 0) {
+        float energy = 0;
+        for (int i = 0; i < engine.audio_frames; i++) {
+            energy += engine.audio_buffer[i] * engine.audio_buffer[i];
+        }
+        energy /= engine.audio_frames;
+        CHECK(energy > 0.0001f, "ytpmv: rendered sample audio has energy");
+    }
+    
+    if (engine.audio_buffer) free(engine.audio_buffer);
+    if (engine.sample_bank.samples[0].audio_data) free(engine.sample_bank.samples[0].audio_data);
+    
+    /* Test WAV writing */
+    wb_ytpmv_engine engine2;
+    wb_ytpmv_engine_init(&engine2);
+    wb_ytpmv_bank_add(&engine2.sample_bank, test_wav, 0.0f, 0.1f, 440.0f);
+    wb_ytpmv_bank_load_sample(&engine2.sample_bank, 0, "/Users/waefrebeorn/.local/bin/ffmpeg");
+    engine2.arrangement.n_notes = 1;
+    engine2.arrangement.notes[0] = (wb_ytpmv_note){0.0f, 0.1f, 69, 100, 0, 0, 1.0f, 1.0f};
+    wb_ytpmv_engine_process(&engine2);
+    wb_ytpmv_engine_render(&engine2);
+    
+    const char *output_wav = "/tmp/ytpmv_engine_output.wav";
+    int wav_ret = wb_ytpmv_engine_write_wav(&engine2, output_wav);
+    CHECK(wav_ret == 0, "ytpmv: write_wav succeeded");
+    
+    /* Verify file exists and has content */
+    FILE *wf = fopen(output_wav, "rb");
+    CHECK(wf != NULL, "ytpmv: output WAV file exists");
+    if (wf) {
+        fseek(wf, 0, SEEK_END);
+        long wsize = ftell(wf);
+        fclose(wf);
+        CHECK(wsize > 44, "ytpmv: output WAV has content");
+    }
+    
+    if (engine2.audio_buffer) free(engine2.audio_buffer);
+    if (engine2.sample_bank.samples[0].audio_data) free(engine2.sample_bank.samples[0].audio_data);
+    
+    /* Test MP4 rendering */
+    wb_ytpmv_engine engine3;
+    wb_ytpmv_engine_init(&engine3);
+    wb_ytpmv_bank_add(&engine3.sample_bank, test_wav, 0.0f, 0.1f, 440.0f);
+    wb_ytpmv_bank_load_sample(&engine3.sample_bank, 0, "/Users/waefrebeorn/.local/bin/ffmpeg");
+    engine3.arrangement.n_notes = 2;
+    engine3.arrangement.notes[0] = (wb_ytpmv_note){0.0f, 0.1f, 69, 100, 0, 0, 1.0f, 1.0f};
+    engine3.arrangement.notes[1] = (wb_ytpmv_note){0.2f, 0.1f, 72, 100, 0, 0, 1.0f, 1.0f};
+    wb_ytpmv_engine_process(&engine3);
+    
+    const char *mp4_path = "/tmp/ytpmv_engine_output.mp4";
+    int mp4_ret = wb_ytpmv_engine_render_mp4(&engine3, mp4_path, "/Users/waefrebeorn/.local/bin/ffmpeg", NULL);
+    CHECK(mp4_ret == 0, "ytpmv: render_mp4 succeeded");
+    
+    /* Verify MP4 exists */
+    FILE *mf = fopen(mp4_path, "rb");
+    CHECK(mf != NULL, "ytpmv: output MP4 file exists");
+    if (mf) {
+        fseek(mf, 0, SEEK_END);
+        long msize = ftell(mf);
+        fclose(mf);
+        CHECK(msize > 1024, "ytpmv: output MP4 has content");
+    }
+    
+    if (engine3.audio_buffer) free(engine3.audio_buffer);
+    if (engine3.sample_bank.samples[0].audio_data) free(engine3.sample_bank.samples[0].audio_data);
+    
+    /* Test loading real OGG sample */
+    wb_ytpmv_engine engine4;
+    wb_ytpmv_engine_init(&engine4);
+    wb_ytpmv_bank_add(&engine4.sample_bank, "/Users/waefrebeorn/ytpmv_assets/samples_audio/spongebob_voices_0011_midi65.ogg", 0.0f, 0.5f, 440.0f);
+    int load_ret = wb_ytpmv_bank_load_sample(&engine4.sample_bank, 0, "/Users/waefrebeorn/.local/bin/ffmpeg");
+    CHECK(load_ret == 0, "ytpmv: load OGG sample succeeded");
+    CHECK(engine4.sample_bank.samples[0].audio_data != NULL, "ytpmv: OGG sample has data");
+    CHECK(engine4.sample_bank.samples[0].audio_frames > 1000, "ytpmv: OGG sample has frames");
+    
+    if (engine4.sample_bank.samples[0].audio_data) free(engine4.sample_bank.samples[0].audio_data);
+}
+
+/* Test 4: Character sample management */
+static void test_ytpmv_character(void) {
+    printf("test_ytpmv_character\n");
+    ytpmv_character ch;
+    ytpmv_character_init(&ch, "kirby");
+
+    ytpmv_character_add_sample(&ch, "blip_high", 0.0f, 0.15f, 800.0f);
+    ytpmv_character_add_sample(&ch, "blip_mid", 0.0f, 0.2f, 400.0f);
+    ytpmv_character_add_sample(&ch, "blip_low", 0.0f, 0.25f, 200.0f);
+    CHECK(ch.n_samples == 3, "ytpmv: character has 3 samples");
+    CHECK(ch.min_midi > 0, "ytpmv: character has valid min MIDI");
+    CHECK(ch.max_midi > ch.min_midi, "ytpmv: character pitch range is valid");
+
+    /* Select closest sample */
+    float ratio = 1.0f;
+    int idx = ytpmv_character_select_sample(&ch, 72, &ratio);
+    CHECK(idx >= 0, "ytpmv: selected sample for MIDI 72");
+    CHECK(ratio > 0, "ytpmv: valid ratio for character sample");
+}
+
+static void test_ytpmv_trigger(void) {
+    printf("test_ytpmv_trigger\n");
+    ytpmv_trigger_ctx ctx;
+    ytpmv_trigger_init(&ctx);
+    
+    /* Register some video clips */
+    int c1 = ytpmv_trigger_add_clip(&ctx, "/tmp/test_clip_a.mp4", 60, "spongebob");
+    int c2 = ytpmv_trigger_add_clip(&ctx, "/tmp/test_clip_b.mp4", 64, "spongebob");
+    int c3 = ytpmv_trigger_add_clip(&ctx, "/tmp/test_clip_c.mp4", 67, "spongebob");
+    CHECK(c1 >= 0, "ytpmv: added clip at MIDI 60");
+    CHECK(c2 >= 0, "ytpmv: added clip at MIDI 64");
+    CHECK(c3 >= 0, "ytpmv: added clip at MIDI 67");
+    CHECK(ctx.n_video_clips == 3, "ytpmv: registered 3 clips");
+    
+    /* Test trigger lookup — direct hit */
+    int clip_idx = -1;
+    int rc = ytpmv_trigger_find_clip(&ctx, 64, &clip_idx);
+    CHECK(rc == 0, "ytpmv: found clip for MIDI 64 (direct hit)");
+    CHECK(clip_idx == c2, "ytpmv: correct clip index for MIDI 64");
+    
+    /* Test trigger lookup — closest match (MIDI 63 is between 60 and 64) */
+    clip_idx = -1;
+    rc = ytpmv_trigger_find_clip(&ctx, 63, &clip_idx);
+    CHECK(rc == 0, "ytpmv: found clip for MIDI 63 (closest match)");
+    CHECK(clip_idx >= 0, "ytpmv: valid clip index for closest match");
+    
+    /* Test bounce physics */
+    float bounce_0 = ytpmv_trigger_bounce(&ctx, 0.0f);
+    float bounce_quarter = ytpmv_trigger_bounce(&ctx, 0.125f);  /* 1/4 beat at 120bpm */
+    CHECK(bounce_0 >= 0.0f, "ytpmv: bounce at t=0 is non-negative");
+    CHECK(bounce_quarter > bounce_0, "ytpmv: bounce peaks at quarter beat");
+    
+    /* Test clone settings */
+    ytpmv_trigger_set_clones(&ctx, 5, 0.15f, 0.3f);
+    CHECK(ctx.clone_count == 5, "ytpmv: clone count set to 5");
+    CHECK(ctx.clone_spacing == 0.15f, "ytpmv: clone spacing set");
+    
+    /* Test camera settings */
+    ytpmv_trigger_set_camera(&ctx, 10.0f, 15.0f, 0.0f, 45.0f);
+    CHECK(ctx.camera_z == 10.0f, "ytpmv: camera Z set");
+    CHECK(ctx.fov == 45.0f, "ytpmv: camera FOV set");
+    
+    /* Test render command generation */
+    char cmd[8192];
+    int cmd_len = ytpmv_trigger_generate_render_cmd(&ctx, "/tmp/test.mid", "/tmp/test_out.mp4", 10.0f, cmd, sizeof(cmd));
+    CHECK(cmd_len > 0, "ytpmv: render command generated");
+    CHECK(strstr(cmd, "ffmpeg") != NULL, "ytpmv: command contains ffmpeg");
+    CHECK(strstr(cmd, "libx264") != NULL, "ytpmv: command uses H.264");
+    CHECK(strstr(cmd, "test_out.mp4") != NULL, "ytpmv: command references output path");
+    
+    ytpmv_trigger_free(&ctx);
+}
+
+static void test_pitch_shift(void) {
+    printf("test_pitch_shift\n");
+    
+    /* Create pitch shifter at 44100 Hz */
+    void *ps = ps_create(44100);
+    CHECK(ps != NULL, "pitch_shift: created instance");
+    
+    if (ps) {
+        /* Generate a 440Hz sine wave (A4) */
+        int n_frames = 4410; /* 0.1 second */
+        float input[4410];
+        float output[8820]; /* larger for pitch shift */
+        
+        for (int i = 0; i < n_frames; i++) {
+            input[i] = sinf(2.0f * M_PI * 440.0f * i / 44100.0f);
+        }
+        
+        /* Detect pitch of input
+         * Note: autocorrelation on short buffers can be imprecise.
+         * For a 440Hz sine at 4410Hz, the expected lag is 10 samples.
+         * With 4410 samples we get ~10 periods — enough for rough detection. */
+        float detected = ps_detect_pitch(ps, input, n_frames, 1);
+        CHECK(detected > 200.0f && detected < 800.0f, "pitch_shift: detected pitch in reasonable range");
+        
+        /* Shift up 7 semitones (440Hz -> ~659Hz) */
+        ps_set_pitch_shift(ps, 7.0f);
+        
+        /* Process the buffer */
+        int n_out = ps_process_buffer(ps, input, output, n_frames, 1);
+        CHECK(n_out > 0, "pitch_shift: produced output samples");
+        
+        /* Verify output has energy (not silence) */
+        float energy = 0;
+        for (int i = 0; i < n_out; i++) {
+            energy += output[i] * output[i];
+        }
+        energy /= (n_out > 0 ? n_out : 1);
+        CHECK(energy > 0.001f, "pitch_shift: output has energy");
+        
+        ps_destroy(ps);
+    }
+}
+
+static void test_ytpmv_audio(void) {
+    printf("test_ytpmv_audio\n");
+    
+    /* Test 1: Loop point detection */
+    int n = 4410;
+    float sample[4410];
+    for (int i = 0; i < n; i++) {
+        float env = expf(-2.0f * i / n);
+        sample[i] = sinf(2.0f * M_PI * 200.0f * i / 44100.0f) * env;
+    }
+    
+    loop_points lp = find_loop_points(sample, n, 44100);
+    CHECK(lp.loop_start >= 0, "audio: loop_start is valid");
+    CHECK(lp.loop_end > lp.loop_start, "audio: loop_end > loop_start");
+    CHECK(lp.loop_length > 0, "audio: loop has positive length");
+    
+    /* Test 2: RMS calculation */
+    float rms = calc_rms_db(sample, n);
+    CHECK(rms > -40.0f && rms < 0.0f, "audio: RMS in reasonable range");
+    
+    /* Test 3: Normalization */
+    float norm_sample[4410];
+    memcpy(norm_sample, sample, sizeof(sample));
+    normalize_rms(norm_sample, n, -20.0f);
+    float rms_after = calc_rms_db(norm_sample, n);
+    CHECK(rms_after > -25.0f && rms_after < -15.0f, "audio: normalized to ~-20dB");
+    
+    /* Test 4: Zero crossing */
+    int zc = find_zero_crossing(sample, n, 1);
+    CHECK(zc > 0 && zc < n, "audio: zero crossing found");
+    
+    /* Test 5: Crossfade */
+    float seg1[1000], seg2[1000], cf_out[2000];
+    for (int i = 0; i < 1000; i++) {
+        seg1[i] = sinf(2.0f * M_PI * 440.0f * i / 44100.0f);
+        seg2[i] = sinf(2.0f * M_PI * 880.0f * i / 44100.0f);
+    }
+    memset(cf_out, 0, sizeof(cf_out));
+    apply_crossfade(cf_out, seg1, 1000, seg2, 1000, 200);
+    float cf_energy = 0;
+    for (int i = 800; i < 1000; i++) {
+        cf_energy += cf_out[i] * cf_out[i];
+    }
+    CHECK(cf_energy > 0.01f, "audio: crossfade region has energy");
+    
+    /* Test 6: Sentence mixer */
+    phoneme_bank bank;
+    phoneme_bank_init(&bank);
+    
+    float ph_a[2205], ph_b[2205];
+    for (int i = 0; i < 2205; i++) {
+        ph_a[i] = sinf(2.0f * M_PI * 200.0f * i / 44100.0f) * 0.5f;
+        ph_b[i] = sinf(2.0f * M_PI * 300.0f * i / 44100.0f) * 0.5f;
+    }
+    
+    int ia = phoneme_bank_add(&bank, ph_a, 2205, "ah", 200.0f, 0.5f);
+    int ib = phoneme_bank_add(&bank, ph_b, 2205, "ee", 300.0f, 0.5f);
+    CHECK(ia >= 0, "audio: added phoneme 'ah'");
+    CHECK(ib >= 0, "audio: added phoneme 'ee'");
+    
+    const char *sentence[] = {"ah", "ee", "ah"};
+    float speech_out[10000];
+    memset(speech_out, 0, sizeof(speech_out));
+    int speech_len = phoneme_speak(&bank, sentence, 3, speech_out, 10000, 44100);
+    CHECK(speech_len > 0, "audio: sentence mixer produced output");
+    
+    float speech_energy = 0;
+    for (int i = 0; i < speech_len; i++) {
+        speech_energy += speech_out[i] * speech_out[i];
+    }
+    speech_energy /= (speech_len > 0 ? speech_len : 1);
+    CHECK(speech_energy > 0.001f, "audio: speech output has energy");
+    
+    phoneme_bank_free(&bank);
+}
+
+static void test_ytpmv_e2e_files(void) {
+    printf("test_ytpmv_e2e_files\n");
+    
+    /* Verify the e2e render produced a valid MP4 */
+    FILE *f = fopen("/tmp/sb_gourmet_e2e.mp4", "rb");
+    CHECK(f != NULL, "e2e: output MP4 file exists");
+    
+    if (f) {
+        /* Check file size > 1KB */
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        CHECK(size > 1024, "e2e: MP4 file has content");
+        fclose(f);
+    }
+    
+    /* Verify audio WAV exists */
+    f = fopen("/tmp/ytpmv_e2e_audio.wav", "rb");
+    CHECK(f != NULL, "e2e: audio WAV file exists");
+    
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        CHECK(size > 1024, "e2e: WAV file has content");
+        fclose(f);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0); /* unbuffered so we see output on crash */
     printf("=== Big Mac DAW self-test gate ===\n");
@@ -4945,6 +5398,16 @@ int main(void) {
     test_relink_offline();      /* Wave3 G70 */
     test_lufs();                /* Wave3 G78 */
     test_scale_chord_step();    /* Wave3 G80/G81/G87/G88 */
+    test_ytpmv_find_vowels();   /* R143 YTPMV engine tests */
+    test_ytpmv_bank_select();
+    test_ytpmv_engine_process();
+    test_ytpmv_engine_render_audio();
+    test_ytpmv_character();
+    test_ytpmv_trigger();        /* R148 MIDI-to-video trigger + render */
+    test_ytpmv_e2e_files();      /* R149 end-to-end output verification */
+    test_pitch_shift();          /* R150 phase vocoder pitch shifter */
+    test_ytpmv_audio();          /* R150b audio processing */
+    (void)test_ytpmv_trigger; /* suppress unused warning if not all paths call it */
 
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

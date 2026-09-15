@@ -16,7 +16,14 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <emmintrin.h>
-#include "wbus.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979f
+#endif
+
+#ifndef restrict
+#define restrict __restrict
+#endif
 
 #define YIN_DEFAULT_THRESHOLD 0.15f
 #define YIN_MIN_TAU 20       /* ~2200 Hz at 44.1k */

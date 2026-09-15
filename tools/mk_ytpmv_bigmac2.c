@@ -53,12 +53,16 @@ int load_wav(const char *path) {
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "Usage: %s <sample.wav> <events.csv> <output.wav> [--transpose N]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <sample.wav> <events.csv> <output.wav> [--transpose N] [--root N]\n", argv[0]);
         return 1;
     }
     const char *sample_path = argv[1], *events_path = argv[2], *output_path = argv[3];
     int transpose = 0;
-    for (int i=4;i<argc;i++) if (strcmp(argv[i],"--transpose")==0 && i+1<argc) transpose=atoi(argv[++i]);
+    int root_note = 60;  /* default: C4 */
+    for (int i=4;i<argc;i++) {
+        if (strcmp(argv[i],"--transpose")==0 && i+1<argc) transpose=atoi(argv[++i]);
+        if (strcmp(argv[i],"--root")==0 && i+1<argc) root_note=atoi(argv[++i]);
+    }
 
     if (load_wav(sample_path) != 0) { fprintf(stderr,"Cannot load %s\n", sample_path); return 1; }
     printf("Loaded: %d frames\n", sample_frames);
@@ -94,15 +98,23 @@ int main(int argc, char **argv) {
     total_dur += 0.5f;
     printf("Range: %d-%d, Duration: %.1fs\n", min_n, max_n, total_dur);
 
-    /* Create sampler with regions every 12 semitones */
+    /* Create sampler with one region centered on the sample's actual pitch */
     wb_sampler_inst sampler;
     wb_sampler_init(&sampler);
     sampler.loop = 1;
-    for (int root=0; root<128; root+=12) {
-        char name[32]; snprintf(name,32,"r%d",root);
-        wb_sampler_add_region(&sampler, sample_audio, sample_frames, 1, root, name);
+    char name[32];
+    snprintf(name, 32, "root%d", root_note);
+    wb_sampler_add_region(&sampler, sample_audio, sample_frames, 1, root_note, name);
+    /* Add octave regions for wider coverage */
+    for (int oct = -2; oct <= 2; oct++) {
+        if (oct == 0) continue;
+        int r = root_note + oct * 12;
+        if (r >= 0 && r < 128) {
+            snprintf(name, 32, "oct%d", oct);
+            wb_sampler_add_region(&sampler, sample_audio, sample_frames, 1, r, name);
+        }
     }
-    printf("Sampler: %d regions\n", sampler.n_regions);
+    printf("Sampler: %d regions (root MIDI %d)\n", sampler.n_regions, root_note);
 
     /* Render */
     float sr = 44100.0f;

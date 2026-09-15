@@ -1853,14 +1853,15 @@ void wb_parallax_init(wb_parallax_3d *p, int w, int h);
 void wb_parallax_apply_layer(const wb_parallax_3d *p, const uint8_t *src, uint8_t *dst, float layer_depth);
 
 /* ---- R124: YTPMV Production Engine ---- */
-typedef struct { char name[64]; float start_time, duration, pitch_hz; int midi_note; float usable_range_semitones; } wb_ytpmv_sample;
-typedef struct { wb_ytpmv_sample samples[16]; int n_samples; float sample_rate; } wb_ytpmv_bank;
+typedef struct { char name[512]; float start_time, duration, pitch_hz; int midi_note; float usable_range_semitones; float *audio_data; int audio_frames; } wb_ytpmv_sample;
+typedef struct { wb_ytpmv_sample samples[128]; int n_samples; float sample_rate; } wb_ytpmv_bank;
 void wb_ytpmv_bank_init(wb_ytpmv_bank *bank);
 int wb_ytpmv_bank_add(wb_ytpmv_bank *bank, const char *name, float start, float dur, float pitch_hz);
 int wb_ytpmv_bank_select(wb_ytpmv_bank *bank, int target_midi, float *out_ratio);
+int wb_ytpmv_bank_load_sample(wb_ytpmv_bank *bank, int idx, const char *ffmpeg_path);
 
 typedef struct { float start_time, duration; int midi_note, velocity, sample_index, video_clip_index; float pitch_ratio, video_speed; } wb_ytpmv_note;
-typedef struct { wb_ytpmv_note notes[256]; int n_notes; float total_duration, bpm; } wb_ytpmv_arrangement;
+typedef struct { wb_ytpmv_note notes[16384]; int n_notes; float total_duration, bpm; } wb_ytpmv_arrangement;
 void wb_ytpmv_arr_init(wb_ytpmv_arrangement *arr);
 
 typedef struct { float start_time, duration, pitch_hz; int midi_note; float quality; } wb_ytpmv_vowel_segment;
@@ -1870,8 +1871,111 @@ int wb_ytpmv_select_samples(wb_ytpmv_vowel_segment *segments, int n_segments, wb
 typedef struct { float *audio_buffer; int audio_frames, audio_channels; float sample_rate; float video_width, video_height, video_fps; wb_ytpmv_arrangement arrangement; wb_ytpmv_bank sample_bank; float min_clip_duration, fade_duration, max_pitch_shift; } wb_ytpmv_engine;
 void wb_ytpmv_engine_init(wb_ytpmv_engine *eng);
 void wb_ytpmv_engine_process(wb_ytpmv_engine *eng);
+void wb_ytpmv_engine_render(wb_ytpmv_engine *eng);
+int wb_ytpmv_engine_write_wav(wb_ytpmv_engine *eng, const char *path);
+int wb_ytpmv_engine_render_mp4(wb_ytpmv_engine *eng, const char *output_path, const char *ffmpeg_path, const char *video_overlay_path);
 float wb_ytpmv_engine_duration(wb_ytpmv_engine *eng);
 void wb_ytpmv_generate_envelope(float *buffer, int n_frames, float sample_rate, float fade_dur);
+
+/* ---- R148: MIDI-to-Video Trigger + 3D Matte Pipeline ---- */
+#define YTPMV_MAX_TRIGGERS 512
+#define YTPMV_MAX_CLIPS_PER_NOTE 4
+
+typedef struct {
+    int midi_note;
+    int clip_indices[YTPMV_MAX_CLIPS_PER_NOTE];
+    int n_clips;
+} ytpmv_video_trigger;
+
+typedef struct {
+    /* Audio side */
+    wb_ytpmv_bank audio_bank;
+    /* Video side */
+    char *video_clip_paths[YTPMV_MAX_TRIGGERS];
+    int video_clip_midi[YTPMV_MAX_TRIGGERS];
+    char *video_clip_char[YTPMV_MAX_TRIGGERS];
+    int n_video_clips;
+    /* Trigger map */
+    ytpmv_video_trigger triggers[128];
+    /* Render settings */
+    int width, height;
+    float fps, bpm;
+    /* Background */
+    char *background_path;
+    int has_background;
+    /* 3D matte settings */
+    float camera_z, camera_rot_x, camera_rot_y, fov;
+    /* Bounce physics */
+    float bounce_height, bounce_decay;
+    int bounce_enabled;
+    /* Clone/stack (Pringles effect) */
+    int clone_count;
+    float clone_spacing, clone_parallax;
+} ytpmv_trigger_ctx;
+
+void ytpmv_trigger_init(ytpmv_trigger_ctx *ctx);
+int ytpmv_trigger_add_clip(ytpmv_trigger_ctx *ctx, const char *path, int midi_note, const char *character);
+int ytpmv_trigger_scan_dir(ytpmv_trigger_ctx *ctx, const char *dir_path);
+void ytpmv_trigger_set_background(ytpmv_trigger_ctx *ctx, const char *path);
+int ytpmv_trigger_find_clip(ytpmv_trigger_ctx *ctx, int midi_note, int *out_index);
+float ytpmv_trigger_bounce(ytpmv_trigger_ctx *ctx, float time_sec);
+void ytpmv_trigger_set_clones(ytpmv_trigger_ctx *ctx, int count, float spacing, float parallax);
+void ytpmv_trigger_set_camera(ytpmv_trigger_ctx *ctx, float z, float rot_x, float rot_y, float fov);
+int ytpmv_trigger_generate_render_cmd(ytpmv_trigger_ctx *ctx, const char *midi_path,
+                                       const char *output_path, float duration_sec,
+                                       char *cmd_buf, int cmd_max);
+void ytpmv_trigger_free(ytpmv_trigger_ctx *ctx);
+
+/* ---- R150: Phase Vocoder Pitch Shifter ---- */
+void *ps_create(int sample_rate);
+void ps_destroy(void *inst);
+void ps_set_pitch_shift(void *inst, float semitones);
+void ps_set_channels(void *inst, int n);
+int ps_process(void *inst, const float *in, float *out, int n_frames);
+int ps_process_buffer(void *inst, const float *in, float *out, int n_frames, int n_channels);
+float ps_detect_pitch(void *inst, const float *audio, int n_frames, int n_channels);
+
+/* ---- R150b: YTPMV Audio Processing ---- */
+typedef struct {
+    int loop_start;
+    int loop_end;
+    int loop_length;
+    float quality;
+} loop_points;
+
+loop_points find_loop_points(const float *audio, int n_frames, int sample_rate);
+float calc_rms_db(const float *audio, int n_frames);
+void normalize_rms(float *audio, int n_frames, float target_db);
+float calc_lufs_approx(const float *audio, int n_frames, int sample_rate);
+void normalize_lufs(float *audio, int n_frames, int sample_rate, float target_lufs);
+void apply_crossfade(float *out, const float *seg1, int len1,
+                     const float *seg2, int len2, int fade_samples);
+int find_zero_crossing(const float *audio, int n_frames, int direction);
+int trim_to_zero_crossing(float *audio, int n_frames);
+void apply_declicker(float *audio, int n_frames, int window_size);
+
+/* Sentence mixer (phoneme concatenation) */
+#define MAX_PHONEMES 64
+typedef struct {
+    float *audio;
+    int frames;
+    char phoneme[16];
+    float pitch_hz;
+    float energy;
+} phoneme_clip;
+
+typedef struct {
+    phoneme_clip clips[MAX_PHONEMES];
+    int n_clips;
+} phoneme_bank;
+
+void phoneme_bank_init(phoneme_bank *bank);
+int phoneme_bank_add(phoneme_bank *bank, const float *audio, int frames,
+                     const char *phoneme, float pitch, float energy);
+int phoneme_bank_find(phoneme_bank *bank, const char *phoneme, float target_pitch);
+int phoneme_speak(phoneme_bank *bank, const char **phonemes, int n_phonemes,
+                  float *output, int max_output_frames, int sample_rate);
+void phoneme_bank_free(phoneme_bank *bank);
 
 /* ---- R128: YTPMV VFX Engine ---- */
 #ifdef __cplusplus

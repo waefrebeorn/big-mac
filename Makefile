@@ -304,6 +304,10 @@ build/wb_sample_slice: tools/wb_sample_slice.c
 build/wb_bpm_detect: tools/wb_bpm_detect.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
+# ---- R155 Word splicing arranger ----
+build/wb_word_splice: tools/wb_word_splice.c
+	$(CC) $(CFLAGS) -o $@ $< -lm
+
 # ---- R154 YTPMV project model + video director ----
 build/wb_ytpmv_director: tools/wb_ytpmv_director.c
 	$(CC) $(CFLAGS) -o $@ $< -lm

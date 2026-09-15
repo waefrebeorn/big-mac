@@ -67,6 +67,10 @@ struct wb_video_decoder {
 };
 
 wb_video_decoder *wb_video_decoder_open(const char *path) {
+    return wb_video_decoder_open_scaled(path, PROXY_SCALE_W, PROXY_SCALE_H);
+}
+
+wb_video_decoder *wb_video_decoder_open_scaled(const char *path, int target_w, int target_h) {
     wb_video_decoder *d = calloc(1, sizeof(*d));
     if (!d) return NULL;
 
@@ -120,10 +124,12 @@ wb_video_decoder *wb_video_decoder_open(const char *path) {
         return NULL;
     }
 
-    /* SwsContext for scaling to proxy/preview size */
+    /* SwsContext for scaling to target size (R158: not hardcoded proxy) */
+    int tw = target_w > 0 ? target_w : PROXY_SCALE_W;
+    int th = target_h > 0 ? target_h : PROXY_SCALE_H;
     d->sws_ctx = sws_getContext(d->codec_ctx->width, d->codec_ctx->height,
                                  d->codec_ctx->pix_fmt,
-                                 PROXY_SCALE_W, PROXY_SCALE_H,
+                                 tw, th,
                                  AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
     d->current_time = 0.0;
     d->eof = 0;

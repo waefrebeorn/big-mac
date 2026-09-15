@@ -121,7 +121,7 @@ wb_node *wb_node_source_video(const char *path, int proxy_w, int proxy_h) {
     src_video_t *s = calloc(1, sizeof(*s));
     if (!s) { wb_node_destroy(n); return NULL; }
 
-    s->decoder = wb_video_decoder_open(path);
+    s->decoder = wb_video_decoder_open_scaled(path, proxy_w > 0 ? proxy_w : PROXY_SCALE_W, proxy_h > 0 ? proxy_h : PROXY_SCALE_H);
     if (!s->decoder) {
         fprintf(stderr, "wb_node_source_video: failed to open %s\n", path);
         free(s);

@@ -61,6 +61,8 @@ void wb_video_clip_free(wb_video_clip *c);
 typedef struct wb_video_decoder wb_video_decoder;
 
 wb_video_decoder *wb_video_decoder_open(const char *path);
+/* R158: open with explicit target decode size (sws scales to w×h, not proxy). */
+wb_video_decoder *wb_video_decoder_open_scaled(const char *path, int target_w, int target_h);
 void               wb_video_decoder_close(wb_video_decoder *d);
 
 /* Seek to a time in seconds. Returns 0 on success. */

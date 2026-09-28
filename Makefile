@@ -151,7 +151,7 @@ test_tempo_detect: build/wb_test_tempo_detect
 clean:
 	rm -rf build
 
-.PHONY: all clean test test_transport test-clap test_subtitle_translate
+.PHONY: all clean test test_transport test-clap test_subtitle_translate CC CFLAGS CORE_OBJS CORE_SRCS CXX CXXFLAGS CXX_SRCS INC LIBS MM_OBJS analyze analyze_sections clean mk_burn mk_podcast mk_smb_ytpmv mk_srt mk_ytp mk_ytpmv mk_ytpmv_bigmac mk_ytpmv_bigmac2 mk_ytpmv_chromatic mk_ytpmv_depot mk_ytpmv_e2e mk_ytpmv_ffmpeg mk_ytpmv_full mk_ytpmv_pro mk_ytpmv_real mk_ytpmv_sampler mk_ytpmv_v2 mk_ytpmv_v2_spongebob sdl_preview test test_3d_camera test_3d_edit test_3d_overlay test_aaf_export test_agent test_agent_cgi test_ai_mix test_analysis test_anim test_anim2 test_arrange_ai test_assets test_atmos test_audio_color test_audio_to_midi test_autoreframe test_beat_grid test_bg_render test_biquad_cascade test_bleep test_bvh test_captions test_cgi_agi test_cgiexport test_chord_ai test_chromakey test_clap test_clip_edit test_cloud test_cloud_collab test_color_grading test_comp_simd test_composition test_compositor test_compositor_pro test_conv test_datamosh test_delivery test_drum_machine test_drum_rack test_drum_timing test_dsp_simd_timing test_duck test_dvd_author test_dvd_vm test_dynamics_adv test_edit test_export test_export_e2e test_export_mv test_export_queue test_expression test_expressions test_fcpxml test_ffmpeg_filters test_formant test_fuzz test_g1 test_gltf test_granular test_hdr_preview test_hpss test_kaleidoscope test_karplus test_ladder test_launchpad_mk2 test_linked_tracks test_lottie test_loudness_meter test_macro_rack test_mask_node test_master_adv test_mastering_pro test_matte_fx test_melody_ai test_melody_follow test_mesh test_mesh_warp test_metal test_midi_generators test_midi_remote test_midi_scale test_mix_simd test_mod test_mod_matrix test_motion_blur test_mpe test_mv test_null_object test_ofx test_particle_gpu test_pdc test_perf test_perf_export test_perf_freeze test_perfclip test_phaser test_pitch_correct test_podcast test_procedural test_project_templates test_rast test_realtime_preview test_restoration test_sampler_inst test_sat_simd test_score test_screen_record test_session_view test_shadowbin test_sonogram test_spatial_audio test_spectral_edit test_spectral_fx test_stabilize2 test_stem_split test_stereo test_stt_caption test_subtitle_translate test_surround test_svg_import test_synth_timing test_tempo_detect test_text_animator test_text_based_edit test_text_edit test_thumbnail test_time_sig test_track_folder test_transcript test_transitions_pro test_tts test_vgm test_video test_video_fx_pro test_video_tools test_vocal_synth test_voice_isolate test_voice_polish test_wah test_warp test_wavcache test_wavetable test_workspace test_yin test_youtube_upload test_ytp_combo test_ytp_fx test_ytp_glitch test_ytp_remaining test_ytp_video_fx test_ytpmv_composite test_ytpmv_darkarts test_ytpmv_library test_ytpmv_lipsync test_ytpmv_machine test_ytpmv_multi test_ytpmv_prod test_ytpmv_renderer test_ytpmv_sync test_ytpmv_vfx tts-voice ytp_director_test test_yin_confidence
 
 build/wb_test_video: build/tools/test_video.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
@@ -324,8 +324,6 @@ build/wb_sentence_mix: tools/wb_sentence_mix.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
 # ---- R143 YTPMV v2 tool (multi-sample, formant-preserving) ----
-build/wb_mk_ytpmv_v2: build/tools/mk_ytpmv_v2.o
-	$(CC) $(CFLAGS) -o $@ $^ -lm
 
 mk_ytpmv_v2: build/wb_mk_ytpmv_v2
 	./build/wb_mk_ytpmv_v2 /tmp/kirby_events.csv /tmp/ytpmv_v2_output.mp4 /tmp/kirby_video.mp4
@@ -368,7 +366,10 @@ mk_ytpmv_full: build/wb_mk_ytpmv_full
 build/wb_mk_ytpmv_v2: build/tools/mk_ytpmv_v2.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
-mk_ytpmv_v2: build/wb_mk_ytpmv_v2
+# R159: the second (spongebob) invocation previously collided with the
+# kirby_events.csv invocation above under the same target name, so GNU make
+# silently ran only the first and ignored this one. Split into its own target.
+mk_ytpmv_v2_spongebob: build/wb_mk_ytpmv_v2
 	./build/wb_mk_ytpmv_v2 spongebob /tmp/gourmet_race_melody_only.mid /tmp/sb_gourmet_v2.mp4
 
 # ---- R152 Chromatic Instrument Renderer ----
@@ -406,11 +407,7 @@ build/wb_mk_ytpmv_sections: build/tools/mk_ytpmv_sections.o build/src/wb_smf.o b
 analyze_sections: build/wb_mk_ytpmv_sections
 	./build/wb_mk_ytpmv_sections /tmp/gourmet_race_melody_only.mid
 
-build/wb_mk_ytpmv_sampler: build/tools/mk_ytpmv_sampler.o $(CORE_OBJS)
-	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
-mk_ytpmv_sampler: build/wb_mk_ytpmv_sampler
-	./build/wb_mk_ytpmv_sampler
 
 build/wb_mk_ytp: build/tools/mk_ytp.o
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
@@ -706,6 +703,15 @@ test_stereo: build/wb_test_stereo
 build/wb_test_yin: build/tools/test_yin.o build/src/wb_yin.o
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
 
+# ---- R160: YIN octave + voicing regression tests ------------------------
+# Pins the two defects fixed in wb_yin.c (subharmonic octave errors, and
+# reporting noise as pitch) so they cannot silently come back.
+build/wb_test_yin_confidence: build/tests/test_yin_confidence.o build/src/wb_yin.o
+	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
+
+test_yin_confidence: build/wb_test_yin_confidence
+	./build/wb_test_yin_confidence
+
 test_yin: build/wb_test_yin
 	./build/wb_test_yin
 
@@ -978,8 +984,6 @@ test_kaleidoscope: build/wb_test_kaleidoscope
 	./build/wb_test_kaleidoscope
 
 # ---- chromakey test ----
-build/wb_test_chromakey: tests/test_chromakey.c build/src/wb_chromakey.o
-	$(CC) $(CFLAGS) $(INC) -o $@ tests/test_chromakey.c build/src/wb_chromakey.o -lm
 
 test_chromakey: build/wb_test_chromakey
 	./build/wb_test_chromakey
@@ -1119,8 +1123,6 @@ test_ffmpeg_filters: build/wb_test_ffmpeg_filters
 build/wb_test_chromakey: tests/test_chromakey.c $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $< $(filter %.o,$^) $(LIBS)
 
-test_chromakey: build/wb_test_chromakey
-	./build/wb_test_chromakey
 
 # ---- YTP Effects Engine test (R094) ----
 build/wb_test_ytp_fx: tests/test_ytp_fx.c $(CORE_OBJS)

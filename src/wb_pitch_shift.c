@@ -29,6 +29,7 @@
 
 /* Use Big Mac's FFT and YIN */
 extern float wb_yin_pitch(const float *buf, int n, uint32_t sr);
+extern float wb_yin_pitch_conf(const float *buf, int n, uint32_t sr, float *out_conf);
 
 #ifndef M_PI
 #define M_PI 3.14159265358979
@@ -221,9 +222,13 @@ float ps_detect_pitch(void *inst, const float *audio, int n_frames, int n_channe
         mono[i] /= n_channels;
     }
     
-    /* Use Big Mac's YIN detector */
-    float freq = wb_yin_pitch(mono, len, ps->sample_rate);
+    /* Use Big Mac's YIN detector.
+     * R160: this previously set confidence to a hardcoded 0.9 whenever a
+     * frequency came back, which reported noise as a confident reading. Ask
+     * YIN for the actual CMND value instead: 0 = periodic, 1 = none. */
+    float conf = 0.0f;
+    float freq = wb_yin_pitch_conf(mono, len, ps->sample_rate, &conf);
     ps->detected_pitch_hz = freq;
-    ps->confidence = freq > 0 ? 0.9f : 0;
+    ps->confidence = freq > 0 ? conf : 0.0f;
     return freq;
 }

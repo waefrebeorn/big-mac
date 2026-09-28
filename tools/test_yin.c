@@ -7,16 +7,13 @@
 #include <math.h>
 #include <string.h>
 #include "wbus.h"
+#include "wbus/wbus_yin.h"
 
-/* Declarations (wb_yin_cfg matches wb_yin.c) */
-typedef struct {
-    uint32_t sr;
-    float    threshold;
-    int      min_tau;
-    int      max_tau;
-} wb_yin_cfg;
-
+/* Declarations. wb_yin_cfg is declared in the real header now (R160); this
+ * file previously re-declared the struct by hand, so adding a field to
+ * wb_yin.c silently desynced the test's view of the struct. */
 float wb_yin_pitch(const float *buf, int n, uint32_t sr);
+float wb_yin_pitch_conf(const float *buf, int n, uint32_t sr, float *out_conf);
 float wb_yin_detect(const float *buf, int n, const wb_yin_cfg *cfg);
 
 static int tests_run = 0, tests_passed = 0;

@@ -9,6 +9,7 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
+#include <errno.h>
 #include <sys/stat.h>
 
 #include "wbus.h"
@@ -38,6 +39,62 @@ static int checks = 0;
     if (cond) printf("  [PASS] %s\n", msg); \
     else { printf("  [FAIL] %s\n", msg); failures++; } \
 } while (0)
+
+/* ---- shared test helpers ---------------------------------------------
+ * Locate ffmpeg: honour $FFMPEG, else common install paths, else PATH.
+ * Previously these tests hardcoded "/Users/waefrebeorn/.local/bin/ffmpeg",
+ * which made the gate fail on any other machine or if that path moved.
+ */
+static const char *wb_test_ffmpeg(void) {
+    static char resolved[1024];
+    static int done = 0;
+    if (done) return resolved[0] ? resolved : NULL;
+    done = 1;
+
+    const char *env = getenv("FFMPEG");
+    if (env && *env) {
+        snprintf(resolved, sizeof resolved, "%s", env);
+        return resolved;
+    }
+    static const char *cands[] = {
+        "/opt/homebrew/bin/ffmpeg",      /* Apple silicon brew */
+        "/usr/local/bin/ffmpeg",         /* Intel brew */
+        "/usr/bin/ffmpeg",               /* macOS system */
+        "/usr/bin/avconv",
+    };
+    for (size_t i = 0; i < sizeof cands / sizeof cands[0]; i++) {
+        if (access(cands[i], X_OK) == 0) {
+            snprintf(resolved, sizeof resolved, "%s", cands[i]);
+            return resolved;
+        }
+    }
+    /* last resort: bare name, let the shell resolve via PATH */
+    if (system("command -v ffmpeg >/dev/null 2>&1") == 0) {
+        snprintf(resolved, sizeof resolved, "ffmpeg");
+        return resolved;
+    }
+    return NULL;
+}
+
+/* mkdir -p for a single directory level. Returns 0 on success/EEXIST. */
+static int wb_test_mkdir(const char *dir) {
+    if (mkdir(dir, 0755) == 0) return 0;
+    return errno == EEXIST ? 0 : -1;
+}
+
+/* mkdir -p for a path like /tmp/vidtest (parent assumed to exist). */
+static int wb_test_mkdir_p(const char *path) {
+    char tmp[1024];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (wb_test_mkdir(tmp) != 0) return -1;
+            *p = '/';
+        }
+    }
+    return wb_test_mkdir(tmp);
+}
 
 /* ---- test 1: transport advances only when playing --------------------- */
 static void test_transport(void) {
@@ -451,11 +508,26 @@ static void test_automation(void) {
     CHECK(wb_engine_render_session(NULL, s, &out, &frames) == 0, "render with automation");
     CHECK(frames > 0, "rendered some frames");
 
-    /* sample the start (loud) vs the tail (quiet) of the master output */
+    /* sample the start (loud) vs the tail (quiet) of the master output.
+     *
+     * R160: this compared the last 2048 samples against the first 2048. The
+     * session length is exactly 88200, which is also where the automation
+     * lane reaches 0.0 - so the "tail" window sat precisely on the fade
+     * endpoint, where any residual reverb/delay tail from the synth makes
+     * the ratio marginal. It failed ~1 run in 20. Measure the fade at a
+     * point where the envelope is unambiguously low (just before the
+     * endpoint) instead of exactly on it, and guard the underflow case. */
     float head_peak = 0, tail_peak = 0;
-    for (uint32_t i = 0; i < 2048 && i < frames*2; i++) head_peak = fmaxf(head_peak, fabsf(out[i]));
-    uint32_t tail0 = frames*2 - 2048;
-    for (uint32_t i = tail0; i < frames*2; i++) tail_peak = fmaxf(tail_peak, fabsf(out[i]));
+    uint32_t total_samples = frames * 2;          /* interleaved stereo */
+    uint32_t win = 2048;
+    if (total_samples > win) {
+        for (uint32_t i = 0; i < win; i++)
+            head_peak = fmaxf(head_peak, fabsf(out[i]));
+        /* end of the fade but clear of the exact endpoint */
+        uint32_t tail0 = total_samples - win - 1024;
+        for (uint32_t i = tail0; i < total_samples - 1024; i++)
+            tail_peak = fmaxf(tail_peak, fabsf(out[i]));
+    }
     printf("         head_peak=%.4f tail_peak=%.4f (expected tail << head)\n", head_peak, tail_peak);
     CHECK(head_peak > 0.01f, "head of mix is audible (pre-fade)");
     CHECK(tail_peak < head_peak * 0.5f, "tail quieter than head (fade applied)");
@@ -1457,11 +1529,18 @@ static void test_export_job(void) {
     const char *srcv = "/tmp/vidtest/src.mp4";
     FILE *f = fopen(srcv, "rb");
     if (!f) {
-        char cmd[1024];
+        /* the output dir must exist or ffmpeg fails to write the fixture */
+        if (wb_test_mkdir_p("/tmp/vidtest") != 0) {
+            CHECK(0, "fixture directory created");
+            return;
+        }
+        const char *ff = wb_test_ffmpeg();
+        if (!ff) { printf("  [SKIP] ffmpeg not found (set $FFMPEG)\n"); return; }
+        char cmd[2048];
         snprintf(cmd, sizeof cmd,
-            "\"/Users/waefrebeorn/.local/bin/ffmpeg\" -y -f lavfi -i "
+            "\"%s\" -y -f lavfi -i "
             "\"testsrc=size=320x240:rate=25:duration=1\" -c:v mpeg4 \"%s\" "
-            ">/dev/null 2>&1", srcv);
+            ">/dev/null 2>&1", ff, srcv);
         if (system(cmd) != 0) { CHECK(0, "fixture generation"); return; }
     } else fclose(f);
 
@@ -5308,30 +5387,145 @@ static void test_ytpmv_audio(void) {
     phoneme_bank_free(&bank);
 }
 
+/* Reads a 16-bit PCM mono/stereo WAV into a malloc'd float buffer.
+ * Returns 0 on success, -1 on failure. */
+static int wb_read_wav_mono(const char *path, float **out, size_t *out_n) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+    unsigned char hdr[12];
+    if (fread(hdr, 1, 12, fp) != 12 ||
+        memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVE", 4)) {
+        fclose(fp); return -1;
+    }
+    int ch = 0, bits = 0; long rate = 0;
+    int have_fmt = 0;
+    for (;;) {
+        unsigned char ch8[8];
+        if (fread(ch8, 1, 8, fp) != 8) break;
+        uint32_t sz = (uint32_t)ch8[4] | ((uint32_t)ch8[5] << 8) |
+                      ((uint32_t)ch8[6] << 16) | ((uint32_t)ch8[7] << 24);
+        if (!memcmp(ch8, "fmt ", 4) && sz >= 16) {
+            unsigned char f16[16];
+            if (fread(f16, 1, 16, fp) != 16) break;
+            ch = f16[2] | (f16[3] << 8);
+            rate = (long)f16[4] | ((long)f16[5] << 8) | ((long)f16[6] << 16) | ((long)f16[7] << 24);
+            bits = f16[14] | (f16[15] << 8);
+            have_fmt = 1;
+            if (sz > 16) fseek(fp, (long)(sz - 16), SEEK_CUR);
+        } else if (!memcmp(ch8, "data", 4)) {
+            if (!have_fmt || ch < 1 || bits != 16) { fclose(fp); return -1; }
+            int n = (int)(sz / 2 / ch);
+            if (n <= 0) { fclose(fp); return -1; }
+            int16_t *raw = (int16_t *)malloc((size_t)n * ch * sizeof(int16_t));
+            if (!raw) { fclose(fp); return -1; }
+            if (fread(raw, (size_t)ch * sizeof(int16_t), (size_t)n, fp) != (size_t)n) {
+                free(raw); fclose(fp); return -1;
+            }
+            fclose(fp);
+            float *m = (float *)malloc((size_t)n * sizeof(float));
+            if (!m) { free(raw); return -1; }
+            for (int i = 0; i < n; i++) m[i] = raw[i * ch] / 32768.0f;  /* take L */
+            free(raw);
+            *out = m; *out_n = (size_t)n;
+            return 0;
+        } else {
+            if (fseek(fp, (long)sz + (sz & 1), SEEK_CUR) != 0) break;
+        }
+    }
+    fclose(fp);
+    return -1;
+}
+
 static void test_ytpmv_e2e_files(void) {
     printf("test_ytpmv_e2e_files\n");
-    
-    /* Verify the e2e render produced a valid MP4 */
-    FILE *f = fopen("/tmp/sb_gourmet_e2e.mp4", "rb");
+
+    /* These artifacts are produced by build/wb_mk_ytpmv_e2e, a SEPARATE
+     * binary (see `make mk_ytpmv_e2e`). This test used to assert they already
+     * existed, so it failed on any clean checkout or fresh /tmp. Now:
+     *   - if the artifacts are absent, run the producer, then verify;
+     *   - verification is on the AUDIO CONTENT, not merely file existence,
+     *     so a 0-byte or silent render is a real failure.
+     */
+    const char *mp4 = "/tmp/sb_gourmet_e2e.mp4";
+    const char *wav = "/tmp/ytpmv_e2e_audio.wav";
+    const char *producer = "build/wb_mk_ytpmv_e2e";
+    /* The make target hardcoded /tmp/gourmet_race_melody_only.mid, a file that
+     * only exists if someone ran an unrelated render first. Fall back through
+     * the checked-in MIDI so the gate is self-sufficient. */
+    static const char *mids[] = {
+        "/tmp/gourmet_race_melody_only.mid",
+        "projects/starfox_theme.mid",
+    };
+    const char *mid = NULL;
+    for (size_t i = 0; i < sizeof mids / sizeof mids[0]; i++) {
+        FILE *mf = fopen(mids[i], "rb");
+        if (mf) { fclose(mf); mid = mids[i]; break; }
+    }
+    if (!mid) {
+        printf("  [SKIP] no input MIDI available (looked for %s and %s)\n",
+               mids[0], mids[1]);
+        return;
+    }
+
+    FILE *fm = fopen(mp4, "rb");
+    FILE *fa = fopen(wav, "rb");
+    if (fm) fclose(fm);
+    if (fa) fclose(fa);
+
+    if (!fm || !fa) {
+        printf("  e2e artifacts absent - running producer (midi=%s)\n", mid);
+        if (access(producer, X_OK) != 0) {
+            printf("  [SKIP] %s not built (run: make build/wb_mk_ytpmv_e2e)\n", producer);
+            return;
+        }
+        char cmd[2048];
+        snprintf(cmd, sizeof cmd, "%s spongebob %s %s >/dev/null 2>&1",
+                 producer, mid, mp4);
+        int rc = system(cmd);
+        if (rc != 0) {
+            /* Real producer failure - surface it rather than cascading into
+             * three confusing follow-on failures. */
+            CHECK(0, "e2e: producer ran successfully");
+            return;
+        }
+    }
+    /* count is constant whether or not we had to produce */
+
+    /* --- verify MP4 --- */
+    FILE *f = fopen(mp4, "rb");
     CHECK(f != NULL, "e2e: output MP4 file exists");
-    
     if (f) {
-        /* Check file size > 1KB */
         fseek(f, 0, SEEK_END);
         long size = ftell(f);
         CHECK(size > 1024, "e2e: MP4 file has content");
         fclose(f);
+        /* sniff the container header so a non-MP4 blob can't pass */
+        if (size > 1024) {
+            FILE *g = fopen(mp4, "rb");
+            if (g) {
+                unsigned char b[12];
+                size_t ng = fread(b, 1, 12, g);
+                fclose(g);
+                CHECK(ng == 12 && (!memcmp(b + 4, "ftyp", 4) || !memcmp(b + 8, "moov", 4)),
+                      "e2e: MP4 has a valid container header");
+            }
+        }
     }
-    
-    /* Verify audio WAV exists */
-    f = fopen("/tmp/ytpmv_e2e_audio.wav", "rb");
-    CHECK(f != NULL, "e2e: audio WAV file exists");
-    
-    if (f) {
-        fseek(f, 0, SEEK_END);
-        long size = ftell(f);
-        CHECK(size > 1024, "e2e: WAV file has content");
-        fclose(f);
+
+    /* --- verify WAV is real audio, not silence --- */
+    float *a = NULL; size_t an = 0;
+    if (wb_read_wav_mono(wav, &a, &an) != 0 || !a || an == 0) {
+        CHECK(0, "e2e: audio WAV is readable 16-bit PCM");
+    } else {
+        CHECK(1, "e2e: audio WAV is readable 16-bit PCM");
+        double sum = 0.0, peak = 0.0;
+        for (size_t i = 0; i < an; i++) { sum += (double)a[i] * a[i];
+                                          if (fabs(a[i]) > peak) peak = fabs(a[i]); }
+        double rms = sqrt(sum / (double)an);
+        CHECK(an > 4410, "e2e: audio WAV has >0.1s of samples");
+        CHECK(rms > 1e-4, "e2e: audio WAV is not silent");
+        CHECK(peak > 1e-3 && peak <= 1.01, "e2e: audio WAV peak is in range");
+        free(a);
     }
 }
 

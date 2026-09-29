@@ -49,3 +49,7 @@ Makefile.fb*
 
 # macOS
 .DS_Store
+
+# Rendered output (R164: two reference videos, ~7 MB)
+# Kept out of git; regenerate with the beat-grid + cut-check pipeline
+out/

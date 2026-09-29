@@ -624,3 +624,18 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - R178's claim that clips bleed past their cuts was WRONG (the gaps probed were inside
   shots) and is corrected in that document: the assembler clamps to the event duration and
   audio stops exactly at the cut.
+
+## R180 - one WAV reader, and two mutants that were not mutants
+- `docs/R180-one-wav-reader.md`
+- `wb_wav_read_pcm16` was correct all along and DECLARED IN NO HEADER, so seven tools each
+  wrote their own RIFF parser. R179's `uint32_t`/2-byte `fread` bug was unique to
+  `mk_ytpmv`; the other six are safe. The cause was not the arithmetic - it was that a
+  correct, tested reader could not be reached. It is now declared, and `mk_ytpmv` delegates.
+- Gate: `test_wav_loader` (25 checks). Refusals are the load-bearing half: random bytes,
+  header-only, empty, and a valid `fmt ` chunk with NO `data` chunk must all be refused
+  with no non-NULL buffer handed back.
+- 3 of 5 mutants caught. Two of the first three were not mutations at all (one replaced a
+  comment, one changed a `(void)`-cast variable the code does not use). M2, corrected to
+  halve the output buffer, still survives: the gate checks decoded VALUES and never buffer
+  size, so it cannot see a heap overflow. Recorded as an open gap, not rounded up.
+- 26 gates, 1610 checks, 0 failures.

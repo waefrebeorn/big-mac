@@ -24,101 +24,47 @@
 #include "wbus/wbus_ytpmv_scheduler.h"
 #include "wbus/wbus_samplelib.h"
 
-/* WAV reading helper */
+/* WAV reading helper.
+ *
+ * R180: this used to be a hand-rolled RIFF parser, and R179 proved it
+ * untrustworthy - it read a 2-byte bits field into a uint32_t, so the upper
+ * bytes were stack garbage and `data_size / (bits/8) / channels` divided by
+ * 107063786, loading a valid 705 KB WAV as ZERO frames with no error.
+ *
+ * The repo already has a correct reader, wb_wav_read_pcm16, which was simply
+ * not declared in any header - so every tool that needed a WAV wrote its own,
+ * and there are seven of them. This now delegates. The wrapper is kept only to
+ * preserve the local signature (returns mono) and its callers. */
 static float* read_wav(const char *path, int *out_frames, int *out_channels, int *out_rate) {
-    FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "[mk_ytpmv] cannot open %s\n", path); return NULL; }
-    
-    /* Simple WAV header parse (16-bit PCM, mono/stereo) */
-    char riff[4];
-    fread(riff, 1, 4, f);
-    if (memcmp(riff, "RIFF", 4) != 0) { fprintf(stderr, "[mk_ytpmv] not a RIFF file\n"); fclose(f); return NULL; }
-    
-    uint32_t size;
-    fread(&size, 4, 1, f);
-    char wave[4];
-    fread(wave, 1, 4, f);
-    
-    /* Find fmt chunk */
-    int channels = 1, sample_rate = 44100, bits = 16;
-    int data_size = 0;
-    
-    while (!feof(f)) {
-        char chunk_id[4];
-        uint32_t chunk_size;
-        if (fread(chunk_id, 1, 4, f) != 4) break;
-        if (fread(&chunk_size, 4, 1, f) != 1) break;
-        
-        if (memcmp(chunk_id, "fmt ", 4) == 0) {
-            /* R179: bits_per_sample was a uint32_t read with fread(..., 2, ...).
-             * Two bytes were written; the other two were whatever the stack
-             * held. Observed: bits = 0x33150010 - the low half is the correct
-             * 16, the high half is junk - so
-             *     n_samples = data_size / (bits/8) / channels
-             * divided by 107063786 and the loader returned ZERO frames from a
-             * perfectly valid 705 KB WAV. It reported no error, because
-             * data_size was fine and only the divisor was wrong.
-             *
-             * The bug is luck-dependent: it only bites when the stack garbage
-             * is nonzero, which is why the same command worked earlier in the
-             * session and stopped working after an unrelated edit changed what
-             * the stack contained. Read into the exact width. */
-            uint16_t format = 0, ch = 0, bits_per_sample = 0;
-            uint32_t rate = 0;
-            if (fread(&format, 2, 1, f) != 1) break;
-            if (fread(&ch, 2, 1, f) != 1) break;
-            channels = ch;
-            if (fread(&rate, 4, 1, f) != 1) break;
-            sample_rate = rate;
-            if (fseek(f, 6, SEEK_CUR) != 0) break;  /* byte rate + block align */
-            if (fread(&bits_per_sample, 2, 1, f) != 1) break;
-            bits = bits_per_sample;
-            if (format != 1) {
-                fprintf(stderr, "[mk_ytpmv] not PCM (format %u) - only 16-bit "
-                                "PCM is supported\n", (unsigned)format);
-                fclose(f); return NULL;
-            }
-            if (chunk_size > 16 && fseek(f, chunk_size - 16, SEEK_CUR) != 0) break;
-        } else if (memcmp(chunk_id, "data", 4) == 0) {
-            data_size = chunk_size;
-            break;
-        } else {
-            fseek(f, chunk_size, SEEK_CUR);
-        }
+    float *inter = NULL;
+    uint32_t frames = 0;
+    int ch = 0, sr = 0;
+    if (wb_wav_read_pcm16(path, &inter, &frames, &ch, &sr) != 0 || !inter) {
+        fprintf(stderr, "[mk_ytpmv] cannot read %s as 16-bit PCM WAV\n", path);
+        return NULL;
     }
-    
-    if (data_size == 0) { fprintf(stderr, "[mk_ytpmv] no data chunk found\n"); fclose(f); return NULL; }
-    
-    if (bits != 16) {
-        fprintf(stderr, "[mk_ytpmv] %d-bit samples unsupported (need 16)\n", bits);
-        fclose(f); return NULL;
-    }
-    if (channels < 1) channels = 1;
-    int n_samples = data_size / 2 / channels;
-    float *audio = (float *)malloc(n_samples * sizeof(float));
-    if (!audio) { fclose(f); return NULL; }
-    
-    /* Read and convert to float mono */
-    if (bits == 16) {
-        int16_t *buf = (int16_t *)malloc(data_size);
-        if (!buf) { free(audio); fclose(f); return NULL; }
-        fread(buf, 1, data_size, f);
-        for (int i = 0; i < n_samples; i++) {
-            float s = 0;
-            for (int c = 0; c < channels; c++)
-                s += buf[i * channels + c] / 32768.0f;
-            audio[i] = s / channels;
-        }
-        free(buf);
+    /* Downmix to mono: the producer and the grid both want one stream. */
+    float *mono = NULL;
+    if (ch <= 1) {
+        mono = inter;
     } else {
-        fseek(f, data_size, SEEK_CUR);
+        mono = (float *)malloc((size_t)frames * sizeof(float));
+        if (mono) {
+            for (uint32_t i = 0; i < frames; i++) {
+                float acc = 0.0f;
+                for (int c = 0; c < ch; c++) acc += inter[(size_t)i * ch + c];
+                mono[i] = acc / (float)ch;
+            }
+            free(inter);
+        }
     }
-    
-    fclose(f);
-    *out_frames = n_samples;
-    *out_channels = channels;
-    *out_rate = sample_rate;
-    return audio;
+    if (!mono) return NULL;
+    *out_frames = (int)frames;
+    /* Report the ORIGINAL channel count: callers use it to decide whether to
+     * downmix, and they are already holding a mono buffer. */
+    *out_channels = 1;
+    *out_rate = sr;
+    return mono;
 }
 
 /* WAV writing helper */

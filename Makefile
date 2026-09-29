@@ -238,6 +238,13 @@ build/wb_test_ytpmv_emit: build/tools/test_ytpmv_emit.o $(CORE_OBJS)
 test_ytpmv_emit: build/wb_test_ytpmv_emit
 	./build/wb_test_ytpmv_emit
 
+# R180: the one WAV reader. Self-provisioning - writes its own fixtures.
+build/wb_test_wav_loader: build/tools/test_wav_loader.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+test_wav_loader: build/wb_test_wav_loader
+	./build/wb_test_wav_loader
+
 # R171 layer probe: decode one frame straight from the decoder, as the
 # reference the compositor layers are compared against.
 build/wb_probe_l1: build/tools/probe_l1.o $(CORE_OBJS)
@@ -840,9 +847,6 @@ build/wb_probe_bt: build/tools/probe_beat_times.o $(CORE_OBJS)
 
 build/wb_vm: build/tools/probe_verdict.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
-
-build/wb_serprobe: /tmp/ser.c $(CORE_OBJS)
-	$(CXX) $(CXXFLAGS) $(INC) -o $@ /tmp/ser.c $(CORE_OBJS) -lm $(LIBS)
 
 build/wb_beat_probe: build/tools/wb_beat_probe.o build/src/wb_beatgrid.o build/src/wb_fft.o
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm

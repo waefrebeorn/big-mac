@@ -910,6 +910,14 @@ int  wb_video_export_codec(wb_session *s, wb_engine *e,
                            wb_video_codec codec);
 
 /* Write 16-bit PCM WAV from interleaved stereo samples (export utility). */
+/* R180: read a 16-bit PCM WAV. Previously defined in src/wb_wav.c but
+ * DECLARED NOWHERE, so every tool that needed a WAV reader wrote its own -
+ * seven of them, and mk_ytpmv's read a 2-byte field into a uint32_t and
+ * divided a valid file's sample count by stack garbage (R179). This is the
+ * one reader; it is not exported so that a seventh copy can appear. */
+int  wb_wav_read_pcm16(const char *path, float **out_data, uint32_t *out_frames,
+                       int *out_channels, int *out_sr);
+
 int  wb_wav_write_pcm16(const char *path, const wb_sample *data, uint32_t frames,
                         uint8_t channels, uint32_t sample_rate);
 

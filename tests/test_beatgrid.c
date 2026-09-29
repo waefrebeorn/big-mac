@@ -191,13 +191,54 @@ static void test_degenerate(void) {
     CHECK(wb_beat_analyze(small, 8, SR, &a) != 0, "too-short input rejected");
 }
 
+/* ---- 7. length invariance (R165) -------------------------------------
+ * comb_peak is length-sensitive: one real file measured 0.673 VALID when
+ * truncated to 8 s and 0.297 WEAK over its full 179 s. CMLt and the phase
+ * test are the length-invariant checks, and a VALID verdict must not flip
+ * when the window changes. This synthesises a periodic signal so the test
+ * does not depend on any asset being present. */
+static void test_length_invariance(void) {
+    printf("test_beatgrid_length_invariance\n");
+    int n_full = SR * 16;
+    float *full = (float *)malloc(sizeof(float) * n_full);
+    /* 120 BPM click train: 0.5 s period */
+    for (int i = 0; i < n_full; i++) full[i] = 0.0f;
+    for (double t = 0.0; t < 16.0; t += 0.5) {
+        int s0 = (int)(t * SR);
+        for (int i = 0; i < 400 && s0 + i < n_full; i++)
+            full[s0 + i] += (float)(0.9f * exp(-(double)i / (SR * 0.008)));
+    }
+    int lens[] = {4, 8, 16};
+    wb_beat_analysis prev;
+    memset(&prev, 0, sizeof prev);
+    int first = 1, consistent = 1;
+    for (unsigned k = 0; k < 3; k++) {
+        wb_beat_analysis a;
+        wb_beat_analyze(full, SR * lens[k], SR, &a);
+        printf("         %2ds: comb=%.3f cmlt=%.3f phase=%.3f -> %d\n",
+               lens[k], a.comb_peak, a.cmlt, a.phase_ratio, (int)a.verdict);
+        if (!first) {
+            if ((a.verdict == WBT_VERDICT_VALID) != (prev.verdict == WBT_VERDICT_VALID))
+                consistent = 0;
+        }
+        prev = a; first = 0;
+    }
+    CHECK(consistent, "VALID verdict does not flip with window length");
+    /* and the long window must still be usable - not WEAK-by-accident */
+    wb_beat_analysis full_a;
+    wb_beat_analyze(full, n_full, SR, &full_a);
+    CHECK(full_a.cmlt >= WBT_BEAT_CMLT_MIN, "CMLt holds on a genuine 16s grid");
+    free(full);
+}
+
 int main(void) {
-    printf("=== wb_beatgrid R163 validity tests ===\n");
+    printf("=== wb_beatgrid R165 validity tests ===\n");
     test_known_tempos();
     test_rejects_nothing_has_a_beat();
     test_rejects_applause();
     test_metric_never_negative_nonsense();
     test_degenerate();
+    test_length_invariance();
     printf("\n%d checks, %d failures", checks, failures);
     if (failures) printf("  (refusal half only; estimator is known-incomplete)");
     printf("\n");

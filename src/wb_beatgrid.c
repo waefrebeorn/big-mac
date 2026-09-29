@@ -211,6 +211,17 @@ static float *bg_acf(const float *x, int n, int max_lag) {
         for (int i = 0; i < m; i++) sum += (double)x[i] * x[i + lag];
         c[lag] = (float)(sum / (double)m);
     }
+    /* Normalise to lag-0 = 1 so the result is a correlation coefficient.
+     *
+     * R165: switching to the unbiased (N - lag) normaliser dropped the
+     * lag-0 division that used to follow, so comb_peak could exceed 1.0
+     * (measured 1.32 on a clean click train) while the header still
+     * documents a [-1,1] correlation. The unbiased weighting and the
+     * normalisation are independent; both are needed. */
+    if (c[0] > 1e-12f) {
+        float z = c[0];
+        for (int i = 0; i < max_lag; i++) c[i] /= z;
+    }
     return c;
 }
 
@@ -256,6 +267,22 @@ static void bg_analyze_window(const float *env, int n, float fps,
             temp[lag] += norm * acf[lag * step];
     }
     free(acf);
+
+    /* Normalise the comb sum to 0..1.
+     *
+     * R165: with four combs each contributing at most 1, the raw sum reaches
+     * 1 + 1/3 + 1/7 + 1/15 = 1.615, so comb_peak read 1.32 on a clean click
+     * train while the header documented a [-1,1] correlation. Scale by the
+     * theoretical maximum so the documented range is true. */
+    {
+        float bnd = 0.0f;
+        for (int c = 1; c <= BG_NCOMB; c++) {
+            float width = (float)(1 << (c - 1));
+            bnd += 1.0f / (2.0f * width - 1.0f);
+        }
+        if (bnd > 0.0f)
+            for (int lag = lag_lo; lag <= lag_hi; lag++) temp[lag] /= bnd;
+    }
 
     /* Apply the prior to CHOOSE the lag, but keep the un-priored comb value
      * for REPORTING.
@@ -303,6 +330,82 @@ static void bg_analyze_window(const float *env, int n, float fps,
     }
     out->octave_margin = temp[best_lag] - rival;
     free(temp);
+
+    /* --- R165: CMLt continuity, the metric the field actually uses -------
+     *
+     * mir_eval CMLt (Davies, C4DM-TR-09-06): the fraction of beats in the
+     * LONGEST CONTINUOUS run that each carry a real onset within 0.175 of
+     * the inter-beat interval. Dividing by total beat count is what makes it
+     * length-invariant - comb_peak is not, and that divergence is exactly how
+     * a half-tempo artefact passed the gate here (0.673 on an 8 s truncation,
+     * 0.297 over the full 179 s of the same file).
+     *
+     * A grid also has to be PHASE-correct. Compare onset strength at grid
+     * points against midpoints: below 1.0 means the beats are landing
+     * between the real onsets (Oya, ISMIR 2021).
+     */
+    {
+        const float *e = env;
+        int n_beats = (int)((float)n / (float)best_lag);
+        if (n_beats < 4) n_beats = 4;
+        if (n_beats > 4000) n_beats = 4000;
+
+        /* local maxima of the onset envelope, with a minimum separation */
+        int maxpk = 4096;
+        int *pk = (int *)malloc((size_t)maxpk * sizeof(int));
+        if (pk) {
+            int npk = 0, minsep = best_lag / 2;
+            if (minsep < 1) minsep = 1;
+            for (int i = 2; i < n - 2 && npk < maxpk; i++) {
+                if (e[i] > e[i - 1] && e[i] >= e[i + 1] && e[i] > 0.0f) {
+                    if (npk == 0 || (i - pk[npk - 1]) >= minsep) pk[npk++] = i;
+                }
+            }
+            /* longest continuous run of beats that have a nearby onset */
+            int run = 0, best_run = 0, covered = 0;
+            for (int b = 0; b < n_beats; b++) {
+                int at = b * best_lag;
+                if (at >= n) break;
+                int hit = 0;
+                for (int k = 0; k < npk; k++) {
+                    int d = pk[k] - at;
+                    if (d < 0) d = -d;
+                    if (d <= (int)(0.175f * (float)best_lag)) { hit = 1; break; }
+                }
+                if (hit) {
+                    if (run == 0) covered = at / best_lag;   /* run start beat */
+                    run++;
+                    if (run > best_run) best_run = run;
+                } else {
+                    run = 0;
+                }
+            }
+            (void)covered;
+            out->cmlt = (float)best_run / (float)n_beats;
+
+            /* Phase test: onset strength at beats vs at midpoints.
+             *
+             * R165 fix: this first summed the SIGNED envelope. The envelope
+             * is standardised to mean 0 / sd 1, so it is negative for most
+             * frames; summing it over a beat lattice cancels to ~0 and the
+             * ratio came out 0.0 on tracks that are unambiguously on-grid
+             * (the generated 140 BPM track, comb_peak 0.817). It would have
+             * rejected every correct grid. Use magnitude, which cannot
+             * cancel. */
+            double on_b = 0.0, on_m = 0.0;
+            int nb = 0, nm = 0;
+            for (int b = 0; b < n_beats; b++) {
+                int at = b * best_lag;
+                if (at >= 0 && at < n) { on_b += fabsf((double)e[at]); nb++; }
+                int mid = at + best_lag / 2;
+                if (mid >= 0 && mid < n) { on_m += fabsf((double)e[mid]); nm++; }
+            }
+            out->phase_ratio = (nb && nm && on_m > 1e-9)
+                             ? (float)(on_b / nb) / (float)(on_m / nm)
+                             : 0.0f;
+            free(pk);
+        }
+    }
 }
 
 int wb_beat_analyze(const float *mono, int n, int sr, wb_beat_analysis *out) {
@@ -321,7 +424,13 @@ int wb_beat_analyze(const float *mono, int n, int sr, wb_beat_analysis *out) {
         out->verdict = WBT_VERDICT_NONE;
         return 0;
     }
-    out->verdict = (out->comb_peak >= WBT_BEAT_COMB_MIN)
+    /* R165: require BOTH a real comb peak and a phase-correct, continuous
+     * grid. CMLt alone can pass on a loose grid; the phase test is what
+     * catches a half-tempo artefact, which is the failure that got through. */
+    int peak_ok  = (out->comb_peak >= WBT_BEAT_COMB_MIN);
+    int cont_ok  = (out->cmlt >= WBT_BEAT_CMLT_MIN);
+    int phase_ok = (out->phase_ratio >= WBT_BEAT_PHASE_MIN);
+    out->verdict = (peak_ok && cont_ok && phase_ok)
                  ? WBT_VERDICT_VALID : WBT_VERDICT_WEAK;
     return 0;
 }

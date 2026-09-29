@@ -99,6 +99,9 @@ int main(int argc, char **argv) {
     printf("bpm       : %.1f\n", a2.bpm);
     printf("comb_peak : %.4f   (threshold %.2f)\n", a2.comb_peak, WBT_BEAT_COMB_MIN);
     printf("octave_mg : %.4f\n", a2.octave_margin);
+    printf("cmlt      : %.4f   (continuity, threshold %.2f)\n", a2.cmlt, WBT_BEAT_CMLT_MIN);
+    printf("phase     : %.4f   (beats vs midpoints, threshold %.2f)\n",
+           a2.phase_ratio, WBT_BEAT_PHASE_MIN);
     printf("boundary  : %s%s\n", a2.boundary_lock ? "YES (argmax hit the search limit)" : "no",
            a2.boundary_lock ? " - tempo is not trustworthy" : "");
     printf("verdict   : %s\n", verdict_name(a2.verdict));

@@ -222,7 +222,7 @@ void wb_conv_reverb_destroy(void *ptr) {
 /* Load an impulse response (mono). Computes the IR's FFT spectrum
  * for overlap-save fast convolution. Returns 0 on success, negative
  * on error. */
-int wb_conv_reverb_load_ir(void *ptr, const wb_sample *ir, uint32_t frames, uint3_t_chn_unused) {
+int wb_conv_reverb_load_ir(void *ptr, const wb_sample *ir, uint32_t frames, int chn) {
     (void)chn;  /* IR is always mono in this simple path */
     struct wb_conv_reverb *r = (struct wb_conv_reverb *)ptr;
     if (!r || !ir || frames < 4) return -1;

@@ -1323,7 +1323,10 @@ test_midi_remote: build/wb_test_midi_remote
 	./build/wb_test_midi_remote
 
 # G25 fix: header dependency tracking (stale-object nondeterminism)
--include $(wildcard build/*/*.d) $(wildcard build/*.d)
+# $(wildcard build/*/*.d) is depth-limited and silently missed 10 VST3
+# dep files under build/third_party/vst3sdk/ at depth 3+, so editing a VST3
+# header did not rebuild its objects. find covers any depth.
+-include $(shell find build -name '*.d' 2>/dev/null)
 
 # ---- stereoscopic 3D edit test (standalone: only needs wb_3d_edit.o) ----
 build/wb_test_3d_edit: tests/test_3d_edit.c build/src/wb_3d_edit.o

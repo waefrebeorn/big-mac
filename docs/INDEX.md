@@ -432,3 +432,44 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   output for the same timestamp. Three candidates, in order: the /255 in
   wb_video_node if the decoder already writes float; Metal active while frames
   stay CPU-authoritative; and the raw-RGBA stride/channel contract into ffmpeg.
+
+## R171 — the "yellow mush": wb_px is 16 bytes and the exporter wrote it as 4
+- `docs/R171-yellow-mush.md` — R170 named three candidate layers and said to
+  probe rather than guess. Both "obvious" ones were wrong.
+  - L1 decoder: ch means 125.6/104.7/108.4, alpha 255 — a clean Family Guy frame.
+  - L2 source node: 0.4924/0.4105/0.4251. 0.4924x255 = 125.6, identical to L1, so
+    the /255 is right and the "decoder already wrote float" theory is dead.
+  - L3 exporter: `fwrite(f->px, 1, w*h*4, pipe)` into a `-pix_fmt rgba` stream.
+    **wb_px is {float r,g,b,a} = 16 bytes.** The code sent 4x the bytes ffmpeg
+    expected (165,888,000 vs 41,472,000 for 45 frames of 480x480), and ffmpeg
+    does not error on a short frame - it consumes 4 bytes/pixel and treats the
+    surplus as more frames. Every real pixel's FLOAT BIT PATTERN became four
+    pixels: 0.4924f = da 1b fc 3e = R218 G27 B252 magenta; 1.0f = 00 00 80 3f =
+    R0 G0 B128 blue. That is the whole "yellow mush", and the 4x ratio also
+    explains the seam. A unit mismatch - the one thing the type system cannot
+    catch, since both sides are pointer-sized and w*h*4 is valid C.
+- Fixed with per-pixel conversion that saturates (blends can overshoot 1.0),
+  rounds (+0.5) rather than truncates, and takes the low branch on NaN via
+  `!(v >= 0.0f)`. `grep -rn 'fwrite(.*->px'` finds no other raw frame write.
+- Verified by looking, not by asserting: the render now produces a legible
+  SpongeBob "Boating School" title card, and the extracted PNG went from 20 KB
+  (noise) to 243 KB (picture). Frame means still differ across the timeline, so
+  the library is driving the render.
+- **The first gate was not load-bearing and I have to record that.** It tested
+  the converter FUNCTION, so it passed 17/0 even with the exporter reverted to
+  the raw fwrite - the actual regression. Testing a helper proves the helper
+  works, not that anyone calls it. Rewritten to drive the real exporter on a
+  solid red source and decode the result back: fixed -> R253 G0 B0 (24/0),
+  mutant -> R7 G8 B71 (2 failures). A red source arriving as blue-grey is the
+  float-bitstream signature, and no file-size heuristic catches it.
+- The gate then had its own bug: it read pixels into `char`, so 253 arrived as
+  -3 and a CORRECT red frame failed. `unsigned char`, with a comment - the most
+  expensive test bug is a working render reporting as broken.
+- Convergent truth: **a stale binary invalidates the history.** R170 found
+  wb_ytpmv_render had not linked since Sep 14, so every earlier claim about
+  "the C renderer's output" described a different program. This bug was
+  unfindable before that, because the code had not run.
+- Next: the audio half. 20,028 OGG samples (3,107 pitch-tagged) are indexed and
+  unconsumed - wb_slib_find already works for audio, but nothing assembles them
+  at musical moments and feeds wb_compositor_export_graph_with_audio, which
+  exists and is unwired.

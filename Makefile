@@ -180,6 +180,28 @@ build/wb_test_samplelib: build/tools/test_samplelib.o build/src/wb_samplelib.o b
 test_samplelib: build/wb_test_samplelib
 	./build/wb_test_samplelib
 
+build/wb_test_compositor_encode: build/tools/test_compositor_encode.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+test_compositor_encode: build/wb_test_compositor_encode
+	./build/wb_test_compositor_encode
+
+# R171 layer probe: decode one frame straight from the decoder, as the
+# reference the compositor layers are compared against.
+build/wb_probe_l1: build/tools/probe_l1.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+probe_l1: build/wb_probe_l1
+	./build/wb_probe_l1 "$${CLIP:?set CLIP=/path/to/clip.mp4}" "$${SEEK:-0.3}"
+
+# R171 layer probe: the same frame pulled through the compositor SOURCE NODE,
+# with no composite/encode stage above it.
+build/wb_probe_l2: build/tools/probe_l2.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+probe_l2: build/wb_probe_l2
+	./build/wb_probe_l2 "$${CLIP:?set CLIP=/path/to/clip.mp4}" "$${SEEK:-0.3}"
+
 build/wb_test_video_tools: build/tools/test_video_tools.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 

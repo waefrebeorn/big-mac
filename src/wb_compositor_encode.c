@@ -379,9 +379,32 @@ int wb_compositor_export_graph(wb_node *root, double fps, double duration_sec,
             break;
         }
 
-        /* Write raw RGBA bytes (4 bytes per pixel, row-major). */
+        /* Write raw RGBA bytes (4 bytes per pixel, row-major).
+         *
+         * wb_px is {float r,g,b,a} — 16 bytes per pixel — so the frame buffer
+         * CANNOT be fwrite()n straight into a `-pix_fmt rgba` stream. Doing so
+         * sent 4x the bytes ffmpeg expected, and it sliced the float bit
+         * patterns into its own pixels: a 0.49 grey arrived as the four bytes
+         * da 1b fc 3e, i.e. magenta. That is the "yellow mush"/noise look.
+         * Convert per pixel instead. */
         size_t frame_bytes = (size_t)w * h * 4;
-        size_t written = fwrite(f->px, 1, frame_bytes, pipe);
+        unsigned char *row = (unsigned char *)malloc(frame_bytes);
+        if (!row) { fprintf(stderr, "wb_compositor_export_graph: OOM\n"); result = -1; break; }
+        int npix = w * h;
+        for (int p = 0; p < npix; p++) {
+            float ch[4] = { f->px[p].r, f->px[p].g, f->px[p].b, f->px[p].a };
+            for (int c = 0; c < 4; c++) {
+                /* Clamp: a float channel outside [0,1] wraps to garbage on
+                 * conversion, and the compositor can overshoot on additive
+                 * blends. Saturate rather than truncate. */
+                float v = ch[c];
+                if (!(v >= 0.0f)) v = 0.0f;          /* also catches NaN */
+                if (v > 1.0f) v = 1.0f;
+                row[p * 4 + c] = (unsigned char)(v * 255.0f + 0.5f);
+            }
+        }
+        size_t written = fwrite(row, 1, frame_bytes, pipe);
+        free(row);
         wb_frame_free(f);
 
         if (written != frame_bytes) {

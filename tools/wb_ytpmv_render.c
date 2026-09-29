@@ -18,6 +18,7 @@
 
 #include "wbus/wbus_compositor.h"
 #include "wbus/wbus_toolpath.h"
+#include "wbus/wbus_samplelib.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979
@@ -31,6 +32,9 @@ typedef struct {
     char video_path[256];
     float start_sec, dur_sec;
     int effect;
+    int last_midi;   /* pitch of the clip chosen for this event, so the next
+                      * event on the same character can ask for a different
+                      * take at the note it needs (R170) */
 } edit_event_t;
 
 enum {
@@ -154,27 +158,32 @@ int main(int argc, char **argv) {
         char full_path[512];
         snprintf(full_path, 512, "%s/%s_*.%s", wb_samples_root(), ev->name, ext);
 
-        /* The sample library's filenames, resolved against $HOME rather than
-         * baked in. TODO(R169): these four entries are a hardcoded manifest;
-         * a directory scan or an index file would let the library grow
-         * without editing this table. */
-        static char p_brian[512], p_monkey[512], p_ted[512], p_bottle[512];
-        snprintf(p_brian,  sizeof p_brian,  "%s/%s", wb_samples_root(), "brian_09s.mov");
-        snprintf(p_monkey, sizeof p_monkey, "%s/%s", wb_samples_root(), "monkey_woo_1s.mov");
-        snprintf(p_ted,    sizeof p_ted,    "%s/%s", wb_samples_root(), "ted_pizza_61s.mov");
-        snprintf(p_bottle, sizeof p_bottle, "%s/%s", wb_samples_root(), "bottle_explosion_53s.mp4");
-        const char *paths[] = { p_brian, p_monkey, p_ted, p_bottle };
-        int char_idx = -1;
-        if (strcmp(ev->name, "brian") == 0) char_idx = 0;
-        else if (strcmp(ev->name, "monkey") == 0) char_idx = 1;
-        else if (strcmp(ev->name, "ted") == 0) char_idx = 2;
-        else if (strcmp(ev->name, "bottle") == 0) char_idx = 3;
-        
-        if (char_idx < 0) continue;
-        
-        wb_node *vid = wb_node_source_video(paths[char_idx], width, height);
+        /* Resolve the clip from the sample library instead of a compiled-in
+         * table (R170). The event names a character; the library answers with
+         * a clip, honouring an optional pitch so a renderer can ask for the
+         * take that sits at the note it needs. `nth` walks the character's
+         * clips so consecutive events on one character do not all show the
+         * same frame. */
+        int want_midi = (i > 0) ? events[i - 1].last_midi : 0;
+        int nth = (i > 0 && strcmp(events[i - 1].name, ev->name) == 0) ? 1 : 0;
+        const wb_slib_entry *hit = wb_slib_find(WB_SLIB_VIDEO, ev->name, want_midi, nth);
+        if (!hit && nth > 0) hit = wb_slib_find(WB_SLIB_VIDEO, ev->name, want_midi, 0);
+        if (!hit) {
+            fprintf(stderr, "  no clip for character '%s' (event %d)\n", ev->name, i);
+            continue;
+        }
+        if (i == 0) {
+            printf("  sample library: %d video clips indexed\n", wb_slib_count(WB_SLIB_VIDEO));
+        }
+
+        wb_node *vid = wb_node_source_video(hit->path, width, height);
         if (!vid) {
-            fprintf(stderr, "  Failed to load %s\n", paths[char_idx]);
+            fprintf(stderr, "  Failed to load %s\n", hit->path);
+            continue;
+        }
+        snprintf(ev->video_path, sizeof ev->video_path, "%s", hit->path);
+        ev->last_midi = hit->midi;
+        if (!vid) {
             continue;
         }
         

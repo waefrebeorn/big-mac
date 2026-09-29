@@ -391,3 +391,44 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Next: the sample LIBRARY contents are still compiled in - four filenames in
   wb_ytpmv_render.c and a fifth by full title in two generators. The root
   resolves now; the manifest does not. A real design change, so its own cycle.
+
+## R170 — index the sample library, and unbreak a renderer that could not link
+- `docs/R170-samplelib-and-broken-link.md` — the library is 937 video / 20,028
+  audio samples, 562 and 3,107 of them carrying a `_midiNN` pitch tag. The four
+  filenames the renderer hardcoded were 0.4% of the video tree, and the names
+  already encode series / title / chunk / pitch, so this is an index to query,
+  not a manifest to maintain.
+- **wb_ytpmv_render did not link**, and had not since Sep 14. A recipe that
+  compiles a .c straight into $@ makes -MMD write build/<name>.d, which declares
+  `build/<name>: source.c headers...`; the Makefile's blanket
+  `-include $(shell find build -name '*.d')` then appends 70 non-object inputs
+  to $^. 89 such files were in build/. Permanent silent break - the .d is never
+  regenerated, and the error names a clang behaviour rather than the Makefile.
+  Fixed with `-mindepth 2` (object-level deps only). make -n showed the correct
+  command throughout; only running it exposed the difference.
+  **So every "the C renderer gives yellow mush" observation was made against a
+  stale binary, not the C path.**
+- `wb_slib_find/count_for/series` replace the table; consecutive events on one
+  character walk `nth` instead of repeating a frame.
+- The data corrected the design: first-token parsing filed all 888 `misc_*`
+  clips under one bucket named "misc" - not a character anyone can request. The
+  series is the first TWO tokens, so the library now exposes misc_spongebob
+  (765), rick_morty (49), misc_family (84), misc_simpsons (39). The gate fails
+  on any series list of one, or one named misc/audio/clips/video.
+- 375 of 937 clips carry no pitch tag, so a missing pitch FALLS BACK rather than
+  returning NULL - a render must not drop a frame for want of an exact note -
+  and the gate asserts the fallback is not mislabelled with that pitch.
+- test_samplelib: 27/0 against the real library, mutation-verified (a
+  pitch-ignoring find() fails). With no library it runs its safety assertions
+  and skips the rest BY NAME - a gate that fails because 900 videos are not
+  downloaded is a download check (PITFALL 18).
+- The renderer now runs: indexes 937 clips, emits a real 480x480 h264 MP4
+  (45 frames), and frame means differ across the timeline so clips genuinely
+  change. **The frames are still not viewable** - a noisy pixel grid with a
+  centre seam. Builds, resolves, encodes; the pixel path is still wrong.
+- Suite: build 0 errors, 1401 checks / 0 failures across 17 gates.
+- Next: probe the compositor one layer at a time - decode a known clip, render
+  one frame through the graph, dump PNG, compare against the decoder's own
+  output for the same timestamp. Three candidates, in order: the /255 in
+  wb_video_node if the decoder already writes float; Metal active while frames
+  stay CPU-authoritative; and the raw-RGBA stride/channel contract into ffmpeg.

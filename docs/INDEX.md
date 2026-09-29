@@ -473,3 +473,47 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   unconsumed - wb_slib_find already works for audio, but nothing assembles them
   at musical moments and feeds wb_compositor_export_graph_with_audio, which
   exists and is unwired.
+
+## R172 — the audio half: a YTPMV finally has sound
+- `docs/R172-ytpmv-audio-assembly.md` — probing before building showed the
+  decode path already worked (107,302 frames, peak 0.947) but exposed the
+  mismatched code point: a file tagged `_midi40` landed in the bank as note 61.
+  `wb_ytpmv_bank_add()` takes **pitch_hz** and derives the note; the library is
+  indexed in **MIDI note numbers**. Root cause is worse than the call site:
+  `freq_to_midi` / `midi_to_freq` already existed in wb_ytpmv.c and were declared
+  in NO header, so every consumer re-derived the formula and the two subsystems
+  sat on different conventions with nothing bridging them - a partial feature,
+  correct code, unreachable. Fixed with `wb_ytpmv_bank_add_midi()`, a guard on
+  `pitch_hz > 0`, and both converters declared. `_midi40` now files as note 40 /
+  82.4 Hz.
+- `wb_yta_build()` is the join. Every piece existed and none were connected:
+  wb_slib_find resolved, bank_load_sample decoded, wb_wav_write_pcm16 wrote,
+  export_graph_with_audio muxed. Events in, one mixed WAV out, decoded once per
+  distinct file and cached by path.
+- Pitch is SELECTED not imposed: a `_midi52` sample plays at its tagged pitch
+  rather than being shifted to the melody note. Misses fall back to the
+  character and the shift is COUNTED - a silent substitution is worse than a
+  reported one. Peak limiting because clips sum: measured 1.603 pre-limit,
+  0.980 on disk.
+- Two bugs the gate found in my own new code: an unknown character could play a
+  RANDOM clip (the fallback passed the event index as `nth`, which walks into
+  any series when the character is absent - verified that wb_slib_find relaxes
+  the PITCH but never the CHARACTER); and the failure path returned -1 without
+  publishing stats, so "no library", "character absent" and "buffer too small"
+  all looked identical to the caller.
+- The gate had a hole too, and R171's lesson applied one cycle late: the
+  "no limiter" MUTANT SURVIVED, because pcm16 is lossy and ffmpeg clamps on
+  read, so a clipped mix and a limited one both decode back under 1.0. Confirmed
+  by encoding a deliberately clipped WAV. The probe that distinguishes them is
+  the TARGET not the bound: limited lands at 0.98, clipped pins at 1.000.
+  Mutants now: stack-at-t=0 -> 3 failures, silent character drop -> 1,
+  no limiter -> 1. A check that passes on the defect is worse than no check,
+  because it is counted as coverage.
+- Verified by the numbers: an 8-note bed gives 8/8 placed, 7 exact pitch, 1
+  substitution reported as 16 semitones, 4.05 s of pcm16 at 44.1 kHz, and EIGHT
+  DISTINCT per-note RMS values - different clips, not one sample repeated.
+- Suite: build 0 errors, 1458 checks / 0 failures across 19 gates.
+- Next: join the halves. export_graph_with_audio is implemented and has never
+  been called. One renderer that builds the video graph, builds the audio track
+  and muxes them - small code over two proven subsystems, which makes it a good
+  place to find out whether they actually compose.

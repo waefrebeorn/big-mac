@@ -1863,6 +1863,11 @@ typedef struct { char name[512]; float start_time, duration, pitch_hz; int midi_
 typedef struct { wb_ytpmv_sample samples[128]; int n_samples; float sample_rate; } wb_ytpmv_bank;
 void wb_ytpmv_bank_init(wb_ytpmv_bank *bank);
 int wb_ytpmv_bank_add(wb_ytpmv_bank *bank, const char *name, float start, float dur, float pitch_hz);
+/* The sample library is indexed by MIDI note; the bank stores Hz. Prefer this
+ * entry point when the note came from a library tag — passing the note number
+ * to bank_add() files the sample under the wrong pitch. */
+int wb_ytpmv_bank_add_midi(wb_ytpmv_bank *bank, const char *name, float start,
+                           float dur, int midi_note);
 int wb_ytpmv_bank_select(wb_ytpmv_bank *bank, int target_midi, float *out_ratio);
 int wb_ytpmv_bank_load_sample(wb_ytpmv_bank *bank, int idx, const char *ffmpeg_path);
 

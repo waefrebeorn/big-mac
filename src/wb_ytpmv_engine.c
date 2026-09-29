@@ -41,19 +41,39 @@ void wb_ytpmv_bank_init(wb_ytpmv_bank *bank) {
     bank->sample_rate = 44100.0f;
 }
 
-int wb_ytpmv_bank_add(wb_ytpmv_bank *bank, const char *name,
-                       float start, float dur, float pitch_hz) {
+int wb_ytpmv_bank_add_midi(wb_ytpmv_bank *bank, const char *name, float start,
+                           float dur, int midi_note) {
     if (!bank || bank->n_samples >= MAX_SAMPLES) return -1;
     wb_ytpmv_sample *s = &bank->samples[bank->n_samples];
     strncpy(s->name, name, 511);
+    s->name[511] = '\0';
     s->start_time = start;
     s->duration = dur;
-    s->pitch_hz = pitch_hz;
-    s->midi_note = (int)(69.0f + 12.0f * log2f(pitch_hz / 440.0f) + 0.5f);
+    /* The library indexes by MIDI note; this bank stores Hz. Converting here
+     * keeps the two conventions from being confused at every call site —
+     * passing a note number as pitch_hz silently produced a sample filed
+     * under the wrong note (a _midi40 file landed as note 61). */
+    if (midi_note < 0) midi_note = 0;
+    if (midi_note > 127) midi_note = 127;
+    s->midi_note = midi_note;
+    s->pitch_hz = 440.0f * powf(2.0f, (float)(midi_note - 69) / 12.0f);
     s->usable_range_semitones = 5.0f;
+    s->audio_data = NULL;
+    s->audio_frames = 0;
     bank->n_samples++;
     return bank->n_samples - 1;
 }
+
+int wb_ytpmv_bank_add(wb_ytpmv_bank *bank, const char *name, float start,
+                       float dur, float pitch_hz) {
+    if (!bank || bank->n_samples >= MAX_SAMPLES) return -1;
+    /* Guard the conversion: log2f of a non-positive frequency is undefined,
+     * and a bad pitch used to land as note 0 with no indication why. */
+    if (!(pitch_hz > 0.0f)) pitch_hz = 440.0f;
+    return wb_ytpmv_bank_add_midi(bank, name, start, dur,
+                                  (int)(69.0f + 12.0f * log2f(pitch_hz / 440.0f) + 0.5f));
+}
+
 
 int wb_ytpmv_bank_select(wb_ytpmv_bank *bank, int target_midi, float *out_ratio) {
     if (!bank || bank->n_samples == 0) return -1;

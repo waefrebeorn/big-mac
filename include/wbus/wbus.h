@@ -917,6 +917,8 @@ int  wb_video_export_codec(wb_session *s, wb_engine *e,
  * one reader; it is not exported so that a seventh copy can appear. */
 int  wb_wav_read_pcm16(const char *path, float **out_data, uint32_t *out_frames,
                        int *out_channels, int *out_sr);
+/* R182: the same, downmixed to mono. Most callers want this, not interleaved. */
+float *wb_wav_read_mono(const char *path, int *out_sr, uint32_t *out_frames);
 
 int  wb_wav_write_pcm16(const char *path, const wb_sample *data, uint32_t frames,
                         uint8_t channels, uint32_t sample_rate);

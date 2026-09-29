@@ -20,6 +20,7 @@ CXX      := clang++
 # Note the tree is BUILD, not build/, so a sanitized object can never be linked
 # into a shipped binary by accident.
 BUILD ?= build
+BUILD ?= build
 ifeq ($(SAN),address)
   SAN_FLAGS := -fsanitize=address -fno-omit-frame-pointer -g
   CFLAGS   := -std=c11 -O1 -Wall -Wextra -g -D_THREAD_SAFE -MMD -MP $(SAN_FLAGS)
@@ -31,6 +32,8 @@ else
   SAN_FLAGS :=
   LINK_EXTRA :=
   LINKER   := $(CXX)
+  CFLAGS   := -std=c11 -O2 -ffp-contract=off -Wall -Wextra -g -D_THREAD_SAFE -msse2 -MMD -MP
+  CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -g -D_THREAD_SAFE -MMD -MP
 endif
 
 CFLAGS_0 := -std=c11 -O2 -ffp-contract=off -Wall -Wextra -g -D_THREAD_SAFE -msse2 -MMD -MP
@@ -475,8 +478,12 @@ mk_ytpmv_bigmac2: build/wb_mk_ytpmv_bigmac2
 build/wb_sample_seg: tools/wb_sample_seg.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
-build/wb_sample_slice: tools/wb_sample_slice.c
-	$(CC) $(CFLAGS) -o $@ $< -lm
+# R182: now links the core objects, because its hand-rolled WAV parser is gone
+# and it calls wb_wav_read_mono instead. Before, it compiled one .c with no
+# include path and no libraries - which is exactly why it had to carry its own
+# copy of everything the library already provided.
+build/wb_sample_slice: build/tools/wb_sample_slice.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 build/wb_bpm_detect: tools/wb_bpm_detect.c
 	$(CC) $(CFLAGS) -o $@ $< -lm

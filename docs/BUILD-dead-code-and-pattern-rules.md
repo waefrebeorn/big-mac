@@ -285,3 +285,23 @@ Rules:
    correct. Only the BOUNDARY is wrong, and no single-language reading shows it.
 4. Symptom to recognise: a numeric probe returns a suspiciously round constant
    (0.000000, 0.100000) on a file that demonstrably has content.
+
+## A count of candidates is not a count of results (R182)
+
+`wb_sample_slice` printed "4 segments written" and wrote ZERO, leaving an index
+file containing only its header. The loop had a length guard
+(`if (len < sr/50) continue;`) and the summary reported `n_seg` - the number of
+CANDIDATES - rather than the number actually written.
+
+It is in the default `all:` target, so this has been wrong since it was added,
+on every material tried (a real library sample and a synthetic 120 BPM loop).
+
+Two rules:
+- A summary that says "N written" must count the writes, not the intentions.
+- A tool in the default build target that produces nothing is not working. It
+  needs a gate like any other, and its output needs to be checked, not its exit
+  code. `wb_sample_slice` exits 0 having written no files.
+
+The underlying slicer (a median x 2.0 energy threshold) finds only short
+candidates on sustained material. That is a separate defect and is NOT fixed
+here - only the false report is. Recorded rather than half-fixed.

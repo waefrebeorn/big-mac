@@ -249,3 +249,39 @@ int wb_wav_write_bwf(const char *path, const wb_sample *data, uint32_t frames,
     fclose(f);
     return 0;
 }
+
+/* R182: read a 16-bit PCM WAV as MONO float.
+ *
+ * Six tools had their own RIFF parser for this, which is how R179's
+ * 2-byte-read-into-a-uint32_t defect got written. The parser is not the
+ * contract; MONO FLOAT is, and four of the six callers wanted exactly this:
+ * a downmixed buffer plus a sample rate and a frame count.
+ *
+ * Returns NULL on anything it cannot read - rubbish, an empty file, a
+ * header with no data chunk - and never returns a zero-length success. */
+float *wb_wav_read_mono(const char *path, int *out_sr, uint32_t *out_frames) {
+    if (!path || !out_sr || !out_frames) return NULL;
+    *out_sr = 0; *out_frames = 0;
+    float *inter = NULL;
+    uint32_t frames = 0;
+    int ch = 0, sr = 0;
+    if (wb_wav_read_pcm16(path, &inter, &frames, &ch, &sr) != 0 || !inter) {
+        free(inter);
+        return NULL;
+    }
+    if (ch < 1) { free(inter); return NULL; }
+    if (ch == 1) {
+        *out_sr = sr; *out_frames = frames;
+        return inter;
+    }
+    float *mono = (float *)malloc((size_t)frames * sizeof(float));
+    if (!mono) { free(inter); return NULL; }
+    for (uint32_t i = 0; i < frames; i++) {
+        float acc = 0.0f;
+        for (int c = 0; c < ch; c++) acc += inter[(size_t)i * ch + c];
+        mono[i] = acc / (float)ch;
+    }
+    free(inter);
+    *out_sr = sr; *out_frames = frames;
+    return mono;
+}

@@ -14,45 +14,10 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include "wbus.h"
 
 #define MAX_SEG 256
 
-static float *read_wav(const char *path, int *out_sr, int *out_frames) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    char riff[4], wave[4]; uint32_t sz;
-    fread(riff,1,4,f); fread(&sz,4,1,f); fread(wave,1,4,f);
-    char cid[4]; uint32_t csz;
-    uint16_t fmt=0, ch=0, bps=16; uint32_t sr=44100;
-    int found_fmt=0, found_data=0;
-    float *audio = NULL; int n_frames = 0;
-    while (!feof(f)) {
-        if (fread(cid,1,4,f)!=4) break;
-        if (fread(&csz,4,1,f)!=1) break;
-        if (memcmp(cid,"fmt ",4)==0) {
-            fread(&fmt,2,1,f); fread(&ch,2,1,f); fread(&sr,4,1,f);
-            fseek(f,6,SEEK_CUR); fread(&bps,2,1,f);
-            if (csz>16) fseek(f,csz-16,SEEK_CUR);
-            found_fmt=1;
-        } else if (memcmp(cid,"data",4)==0) {
-            if (!found_fmt) break;
-            n_frames = csz / (bps/8) / ch;
-            audio = malloc(n_frames * sizeof(float));
-            if (bps==16) {
-                int16_t *buf = malloc(csz);
-                fread(buf,1,csz,f);
-                for (int i=0;i<n_frames;i++)
-                    audio[i] = (ch==2) ? (buf[i*2]+buf[i*2+1])/65536.0f : buf[i]/32768.0f;
-                free(buf);
-            }
-            found_data=1; break;
-        } else fseek(f,csz,SEEK_CUR);
-    }
-    fclose(f);
-    if (!found_data) { free(audio); return NULL; }
-    *out_sr = sr; *out_frames = n_frames;
-    return audio;
-}
 
 static void write_wav(const char *path, const float *audio, int n, int sr) {
     FILE *f = fopen(path, "wb");
@@ -97,7 +62,12 @@ int main(int argc, char **argv) {
     }
     
     int sr, n;
-    float *audio = read_wav(input, &sr, &n);
+    /* R182: the shared reader. This file had its own RIFF parser; six tools did,
+     * and one of them (R179) read a 2-byte field into a uint32_t and loaded a
+     * valid WAV as zero frames. wb_wav_read_mono is that parser, downmixed. */
+    uint32_t n32 = 0;
+    float *audio = wb_wav_read_mono(input, &sr, &n32);
+    n = (int)n32;
     if (!audio) { fprintf(stderr, "Cannot load %s\n", input); return 1; }
     
     /* Energy windows */
@@ -158,6 +128,11 @@ int main(int argc, char **argv) {
     FILE *idx = fopen(index_path, "w");
     fprintf(idx, "index,start_sec,end_sec,duration,rms,filename\n");
     
+    int n_written = 0;   /* R182: n_seg counts CANDIDATES; the length guard
+                           * below drops some, and the summary reported
+                           * n_seg anyway - so the tool printed "N segments
+                           * written" while writing none and leaving an index
+                           * with only its header. Report what was written. */
     for (int i = 0; i < n_seg; i++) {
         int len = segments[i].end - segments[i].start;
         if (len < sr / 50) continue; /* skip very short (<20ms) */
@@ -184,10 +159,16 @@ int main(int argc, char **argv) {
                 i, start_sec, end_sec, end_sec-start_sec, segments[i].peak_rms, path);
         
         printf("  [%d] %.3f-%.3fs (%.3fs) -> %s\n", i, start_sec, end_sec, end_sec-start_sec, path);
+        n_written++;
     }
     fclose(idx);
     
-    printf("\nSliced %s: %d segments written\n", input, n_seg);
+    printf("\nSliced %s: %d of %d segments written\n", input, n_written, n_seg);
+    if (n_written == 0) {
+        fprintf(stderr, "wb_sample_slice: nothing was written. %d candidate(s) "
+                        "were all shorter than %d frames; lower --min-gap or "
+                        "--threshold.\n", n_seg, sr / 50);
+    }
     printf("Index: %s\n", index_path);
     
     free(audio);

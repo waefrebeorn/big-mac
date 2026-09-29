@@ -657,3 +657,19 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Cost: rebuilding 293 objects is ~4 min, so this is a question-specific instrument, not
   a per-change gate.
 - 26 gates, 1610 checks, 0 failures.
+
+## R182 - one reader, and a tool that has been lying since it was added
+- `docs/R182-shared-mono-reader.md`
+- `wb_wav_read_mono(path, &sr, &frames)` added: the MONO float contract four of the six
+  duplicate parsers actually wanted. Refuses rather than returning a zero-length success.
+- `wb_sample_slice` loses its local parser. Its build rule was the ROOT of the duplication:
+  it compiled one .c with no include path and no core objects, so it had no access to the
+  library and had to carry its own. Now compiles an object and links `$(CORE_OBJS)`.
+- Removing the parser exposed a pre-existing lie: it printed "4 segments written" and wrote
+  ZERO, leaving an index with only its header, and exits 0. Verified pre-existing by
+  rebuilding from `git show HEAD`. `n_seg` counted CANDIDATES; the length guard dropped them
+  all; the summary reported the candidates. Now reports "0 of 1" and says why.
+- The slicer's threshold itself is NOT fixed - only the false report. Recorded in
+  BUILD-dead-code-and-pattern-rules.md rather than half-fixed on a guess.
+- Note: `wb_sample_slice` is in the default `all:` target and has never produced output.
+- 26 gates, 1610 checks, 0 failures.

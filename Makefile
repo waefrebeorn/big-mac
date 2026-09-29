@@ -9,8 +9,32 @@ CC       := clang
 CXX      := clang++
 # R074 hop 148 (G-SF097): deterministic float policy — no fast-math,
 # no FMA contraction; renders are bit-reproducible on this machine.
-CFLAGS   := -std=c11 -O2 -ffp-contract=off -Wall -Wextra -g -D_THREAD_SAFE -msse2 -MMD -MP
-CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -g -D_THREAD_SAFE -MMD -MP
+# R181: SAN=address builds everything instrumented into a SEPARATE tree, so the
+# normal build is never touched. A gate that checks decoded VALUES cannot see a
+# buffer-size error - that is exactly why mutant M2 (malloc half, fill all)
+# survived. ASan is the tool for that class and it was previously unavailable:
+# there was no way to build a gate under it, only to hand-assemble 293 objects.
+#
+#   make SAN=address build/wb_asan_test_wav_loader
+#
+# Note the tree is BUILD, not build/, so a sanitized object can never be linked
+# into a shipped binary by accident.
+BUILD ?= build
+ifeq ($(SAN),address)
+  SAN_FLAGS := -fsanitize=address -fno-omit-frame-pointer -g
+  CFLAGS   := -std=c11 -O1 -Wall -Wextra -g -D_THREAD_SAFE -MMD -MP $(SAN_FLAGS)
+  CXXFLAGS := -std=c++17 -O1 -Wall -Wextra -g -D_THREAD_SAFE -MMD -MP $(SAN_FLAGS)
+  BUILD    := /tmp/wbasan
+  LINK_EXTRA := $(SAN_FLAGS) -fobjc-arc
+  LINKER   := clang++
+else
+  SAN_FLAGS :=
+  LINK_EXTRA :=
+  LINKER   := $(CXX)
+endif
+
+CFLAGS_0 := -std=c11 -O2 -ffp-contract=off -Wall -Wextra -g -D_THREAD_SAFE -msse2 -MMD -MP
+CXXFLAGS_0 := -std=c++17 -O2 -Wall -Wextra -g -D_THREAD_SAFE -MMD -MP
 INC      := -Iinclude -Iinclude/wbus -Itools -Ithird_party/SDL2-2.32.10/include \
            -Ithird_party/openfx/include \
            -Ithird_party/vst3sdk \
@@ -48,21 +72,40 @@ CXX_SRCS := src/wb_vst3_host.cpp \
              third_party/vst3sdk/pluginterfaces/base/coreiids.cpp \
              third_party/vst3sdk/pluginterfaces/base/ustring.cpp \
              third_party/vst3sdk/public.sdk/source/vst/vstinitiids.cpp
-MM_OBJS := build/third_party/vst3sdk/public.sdk/source/vst/hosting/module_mac.mm.o \
-           build/src/wb_compositor_metal.mm.o
-CORE_OBJS := $(CORE_SRCS:%.c=build/%.o)
-CORE_OBJS += $(CXX_SRCS:%.cpp=build/%.o)
+MM_OBJS := $(BUILD)/third_party/vst3sdk/public.sdk/source/vst/hosting/module_mac.mm.o \
+           $(BUILD)/src/wb_compositor_metal.mm.o
+CORE_OBJS := $(CORE_SRCS:%.c=$(BUILD)/%.o)
+CORE_OBJS += $(CXX_SRCS:%.cpp=$(BUILD)/%.o)
 CORE_OBJS += $(MM_OBJS)
 
 # ---- targets -------------------------------------------------------------
 
 all: build/wb_daw build/wb_render build/wb_selftest build/wb_test_clap build/test-clap/bigmac-test.clap build/wb_sample_seg build/wb_sample_slice build/wb_bpm_detect
 
-build/%.o: %.c
+# Objective-C++ (Metal compositor, VST3 module). -fobjc-arc is REQUIRED by
+# module_mac.mm - it #errors without it, which is how R181's first ASan
+# attempt died.
+$(BUILD)/%.o: %.mm
+	@mkdir -p $(dir $@)
+	$(CXX) -x objective-c++ -fobjc-arc $(CXXFLAGS) $(INC) -c $< -o $@
+
+# The stock tree has an EXPLICIT rule for these two .mm objects. A pattern rule
+# is not consulted for a target that already has one, so under SAN=address the
+# sanitized object had no rule at all and make stopped. Give it one that
+# follows $(BUILD).
+$(BUILD)/third_party/vst3sdk/public.sdk/source/vst/hosting/module_mac.mm.o: third_party/vst3sdk/public.sdk/source/vst/hosting/module_mac.mm
+	@mkdir -p $(dir $@)
+	$(CXX) -x objective-c++ -fobjc-arc $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/src/wb_compositor_metal.mm.o: src/wb_compositor_metal.mm
+	@mkdir -p $(dir $@)
+	$(CXX) -x objective-c++ -fobjc-arc $(CXXFLAGS) $(INC) -c $< -o $@
+
+$(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INC) -c $< -o $@
 
-build/%.o: %.cpp
+$(BUILD)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(INC) -c $< -o $@
 
@@ -244,6 +287,20 @@ build/wb_test_wav_loader: build/tools/test_wav_loader.o $(CORE_OBJS)
 
 test_wav_loader: build/wb_test_wav_loader
 	./build/wb_test_wav_loader
+
+# R181: the same gate under AddressSanitizer, for the defects a value check
+# cannot see. Built in a separate tree so a sanitized object can never reach a
+# shipped binary. See the SAN=address hook at the top of this file.
+$(BUILD)/wb_asan_test_wav_loader: $(BUILD)/tools/test_wav_loader.o $(CORE_OBJS)
+	$(LINKER) $(CXXFLAGS) $(INC) -o $@ $^ $(LIBS) $(LINK_EXTRA) -lpthread
+
+# SAN_DIR is fixed rather than $(BUILD): the sub-make sets BUILD=/tmp/wbasan,
+# and letting the parent expand $(BUILD) would pass its own build/ as a goal.
+SAN_DIR := /tmp/wbasan
+
+test_wav_loader_asan:
+	$(MAKE) SAN=address $(SAN_DIR)/wb_asan_test_wav_loader
+	$(SAN_DIR)/wb_asan_test_wav_loader
 
 # R171 layer probe: decode one frame straight from the decoder, as the
 # reference the compositor layers are compared against.
@@ -1540,3 +1597,4 @@ build/wb_sdl_preview: src/wb_sdl_preview.c $(CORE_OBJS)
 
 sdl_preview: build/wb_sdl_preview
 	./build/wb_sdl_preview
+

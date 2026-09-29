@@ -639,3 +639,21 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   halve the output buffer, still survives: the gate checks decoded VALUES and never buffer
   size, so it cannot see a heap overflow. Recorded as an open gap, not rounded up.
 - 26 gates, 1610 checks, 0 failures.
+
+## R181 - a gate that can see a buffer it is standing on
+- `docs/R181-asan-gate.md`
+- R180's M2 mutant (`malloc` half the buffer, fill all of it) survived because the gate
+  checks decoded VALUES, and a heap overflow is invisible to a value. The repo had no way
+  to build under a sanitizer at all.
+- `make SAN=address` now builds the whole tree instrumented into `/tmp/wbasan` - a SEPARATE
+  directory, so a sanitized object can never be linked into a shipped binary. Every
+  `build/%.o` rule became `$(BUILD)/%.o`.
+- Three link blockers, each with a misleading error: `-fobjc-arc` is mandatory for
+  module_mac.mm (#error with no hint); a pattern rule is not consulted for a target that
+  already has an explicit rule, so the two .mm objects had NO rule under SAN; and
+  `-x objective-c++` must not reach the link step or the driver parses .o files as source.
+- Result on the same mutant: value gate 25 checks / 0 failures; ASan gate
+  `heap-buffer-overflow, WRITE of size 4, wb_wav.c:145`. Same mutant, two verdicts.
+- Cost: rebuilding 293 objects is ~4 min, so this is a question-specific instrument, not
+  a per-change gate.
+- 26 gates, 1610 checks, 0 failures.

@@ -269,6 +269,12 @@ wb_node *wb_node_source_video(const char *path, int proxy_w, int proxy_h);
 double   wb_node_source_video_duration(const wb_node *n);
 int      wb_node_source_video_width(const wb_node *n);
 int      wb_node_source_video_height(const wb_node *n);
+/* Wrap within [0,duration) instead of holding the last frame. A YTPMV loop
+ * needs this: without it every pull past the media end decodes nothing. */
+int      wb_node_source_video_set_loop(wb_node *n, int loop);
+/* Restrict playback to [start_in_source, start_in_source+duration);
+ * duration 0 means "to the end of the media". Clamped to the media length. */
+int      wb_node_source_video_set_range(wb_node *n, double start_in_source, double duration);
 
 /* R073 hop 44: title/text generator node (built-in 5x7 font). */
 wb_node *wb_node_source_text(const char *text, int scale,

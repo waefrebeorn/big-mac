@@ -15,8 +15,31 @@ static int failures = 0, checks = 0;
 static const char *SRC = "/tmp/vidtest/src.mp4";
 static const char *OUT = "/tmp/vidtest/shorts";
 
+/* Self-provisioning (PITFALL 18): this gate used to depend on /tmp/vidtest/
+ * having been populated by test_video's binary. On a clean checkout that
+ * directory does not exist and the gate fails for a non-product reason.
+ * Synthesize our own fixture instead. */
+static void ensure_fixture(void) {
+    FILE *f = fopen(SRC, "rb");
+    if (f) { fclose(f); return; }
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd),
+             "mkdir -p \"/tmp/vidtest\" && \"%s\" -y -f lavfi -i "
+             "\"testsrc=size=320x240:rate=25:duration=4\" "
+             "-f lavfi -i \"sine=frequency=440:duration=4\" "
+             "-c:v mpeg4 -c:a aac -shortest \"%s\" > /dev/null 2>&1",
+             FFmpeg_BIN, SRC);
+    int rc = system(cmd);
+    (void)rc;
+}
+
 int main(void) {
     printf("=== Video tools test (split + auto-clip) ===\n\n");
+
+    ensure_fixture();
+    FILE *fx = fopen(SRC, "rb");
+    CHECK(fx != NULL, "test fixture available (synthesized if absent)");
+    if (fx) fclose(fx);
 
     /* ---- split clip ---- */
     printf("-- split clip --\n");

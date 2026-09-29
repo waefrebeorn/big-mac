@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 /* PROXY_SCALE_W/H live in wb_video.c, not wbus_video.h — replicate the
  * canonical proxy dimensions here so the header stays the single source
@@ -31,7 +32,8 @@ typedef struct {
     double            start_in_source;  /* seconds into source to start */
     double            duration;         /* seconds to play (0 = all) */
     int               w, h;             /* output dimensions (proxy/frame) */
-    int               eof;              /* set after decode returns -1 */
+    int               eof;              /* last pull hit EOF (recoverable) */
+    int               loop;             /* wrap within [0,duration) instead of clamping */
 } src_video_t;
 
 static wb_frame *src_video_pull(wb_node *self, double t,
@@ -45,13 +47,25 @@ static wb_frame *src_video_pull(wb_node *self, double t,
     /* Map compositor time (relative to clip start) to source time. */
     double source_time = t + s->start_in_source;
 
-    /* Clamp to [0, duration) when duration is known. */
-    if (s->duration > 0.0 && source_time >= s->duration) {
-        source_time = s->duration - 0.001;  /* stay inside last frame */
+    /* Wrap or clamp within [0, duration) when duration is known. */
+    if (s->duration > 0.0) {
+        if (s->loop) {
+            source_time = fmod(source_time, s->duration);
+            if (source_time < 0.0) source_time += s->duration;
+        } else {
+            if (source_time < 0.0) source_time = 0.0;
+            /* Stay strictly inside the last frame: a seek to exactly
+             * duration lands past the final frame and decodes nothing. */
+            if (source_time >= s->duration) source_time = s->duration - 0.001;
+        }
+    } else if (source_time < 0.0) {
+        source_time = 0.0;
     }
-    if (source_time < 0.0) source_time = 0.0;
 
-    /* Seek + decode one frame into a temp RGBA buffer. */
+    /* Seek + decode one frame into a temp RGBA buffer. The eof flag is
+     * per-pull state, NOT a latch: a single failed seek must not black the
+     * node for every later frame, which is what a looping source needs. */
+    s->eof = 0;
     int seek_rc = wb_video_decoder_seek(s->decoder, source_time);
     if (seek_rc < 0) {
         /* Seek failed — return a black frame rather than NULL so the
@@ -147,6 +161,28 @@ double wb_node_source_video_duration(const wb_node *n) {
     if (!n) return 0.0;
     src_video_t *s = n->user;
     return s ? s->duration : 0.0;
+}
+
+int wb_node_source_video_set_loop(wb_node *n, int loop) {
+    if (!n) return 0;
+    src_video_t *s = n->user;
+    if (!s) return 0;
+    s->loop = loop ? 1 : 0;
+    return 1;
+}
+
+int wb_node_source_video_set_range(wb_node *n, double start_in_source, double duration) {
+    if (!n) return 0;
+    src_video_t *s = n->user;
+    if (!s) return 0;
+    if (start_in_source < 0.0) return 0;
+    /* A duration past the media end would wrap past real content, so
+     * clamp a caller-supplied duration to what the decoder reports. */
+    if (duration < 0.0) return 0;
+    if (duration > 0.0 && s->duration > 0.0 && duration > s->duration) duration = s->duration;
+    s->start_in_source = start_in_source;
+    s->duration = duration;
+    return 1;
 }
 
 int wb_node_source_video_width(const wb_node *n) {

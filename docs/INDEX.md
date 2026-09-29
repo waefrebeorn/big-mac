@@ -286,3 +286,47 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Dark arts: recursion poop, steganography, compression torture, AVS plugin abuse
 - YTPMV MIDI: phoneme→note mapping, step sequencer, euclidean, probability, ratchet
 - Old-school automation: TCB splines, snapshot morph, trim/relative modes
+
+## R153 — Music Structure Analysis, Lyric Alignment, Video-Cut-to-Structure
+- `docs/R153-msa-lyric-video-align.md` — algorithmic state of the art for the
+  `wb_ytpmv` gap between "beat grid detected" and "which clip goes at which musical
+  moment". Covers (1) music structure segmentation via SSM + novelty + clustering,
+  (2) lyric-to-audio forced alignment, (3) video cut to music structure, (4) state of
+  automated music-video generation — each with measured numbers, not impressions.
+- `docs/R153_msa_reference.py` — runnable numpy/scipy reference: barwise TF SSM →
+  RBF → CBM longest-path DP (7-band kernel, modulo-8 penalty, λ=0.04) → LSD
+  spectral clustering. Self-test PASSES: 140 BPM 4/4 A-B-A-C track → boundaries at
+  bars 8/16/24 with 0.0 s error, four sections of exactly 13.71 s, A-repeat grouped.
+- Convergent truth: **structure is solved, semantics is not.** F@0.5s boundary
+  detection is 0.37–0.59 unsupervised; word-level lyric timing is 0.1–0.4 s AAE;
+  clip↔lyric semantic matching has no benchmark and a best published human win rate
+  of 38.7%. Ship structural alignment, treat semantic selection as ranked suggestions.
+- Five silent bugs documented (§5) — off-by-one between SSM row index and bar index,
+  segment count ≠ label count, the LSD path term is not optional, k-means seeding
+  decides the answer, and a non-regular downbeat grid must be rejected not used.
+
+## R167 — the compositor video source node: loop was a claim, not a feature
+- `docs/R167-video-node-loop-and-gate.md` — the R166 `fmod` change read as a
+  loop feature is four defects: `fmod` without `<math.h>`; an `eof` flag that
+  latched on the first failed seek and never cleared (a looping source's exact
+  failure mode); `wb_ytpmv_composite.c:78` documenting "loop enabled" for an
+  API that did not exist; and no gate at all — `video_node` appeared once in the
+  Makefile, in `CORE_SRCS`.
+- Loop is now real and gated: `wb_node_source_video_set_loop()` and
+  `_set_range()` (reject negatives, clamp over-long durations to the media
+  length). `tools/test_video_node.c` asserts on FRAME CONTENT, and is
+  mutation-verified — disabling the loop branch fails 2 checks, ignoring the
+  flag fails 1, correct code passes 26/0.
+- Two pre-existing gates were not hermetic (PITFALL 18). Verified against
+  pristine HEAD, not assumed: `test_video` failed 8/24 from a clean
+  `/tmp/vidtest` and `test_video_tools` depended on another binary's fixture.
+  Both self-provision now and assert the fixture landed. Reproduced twice from a
+  wiped directory.
+- Convergent truth: **a test that passes against the defect it was written for
+  proves nothing.** The first version of the new gate compared two pulls on one
+  node, whose decoder had already advanced — vacuously true against the buggy
+  code. Only mutation testing exposed it.
+- Suite: build 0 errors, 1313 checks / 0 failures across 11 gates.
+- Next: the PITFALL 26 class is counted, not closed — 86 hardcoded
+  `"/Users/"` paths, the same ffmpeg literal re-declared in 5 modules and in a
+  public header. One shared `wb_tool_path()` resolver, then delete all 86.

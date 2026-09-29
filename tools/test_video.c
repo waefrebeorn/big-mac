@@ -26,12 +26,20 @@ static void ensure_test_clip(const char *path) {
     if (f) { fclose(f); return; }
     const char *ff = FFmpeg_BIN;
     char cmd[1024];
+    /* mkdir -p first: without it the gate fails on any machine where
+     * /tmp/vidtest does not already exist, which is every clean checkout
+     * (PITFALL 18 — a gate must be self-sufficient). */
     snprintf(cmd, sizeof(cmd),
-             "\"%s\" -y -f lavfi -i \"testsrc=size=320x240:rate=25:duration=4\" "
+             "mkdir -p \"/tmp/vidtest\" && \"%s\" -y -f lavfi -i \"testsrc=size=320x240:rate=25:duration=4\" "
              "-f lavfi -i \"sine=frequency=440:duration=4\" "
              "-c:v mpeg4 -c:a aac -shortest \"%s\" > /dev/null 2>&1",
              ff, path);
     system(cmd);
+    /* Assert the fixture really landed; a silent ffmpeg failure here
+     * otherwise shows up as five confusing downstream duration failures. */
+    FILE *made = fopen(path, "rb");
+    if (!made) { printf("  [FAIL] ffmpeg did not produce %s\n", path); failures++; }
+    else { fclose(made); printf("  [OK] synthesized %s\n", path); }
 }
 
 int main(void) {
@@ -50,12 +58,22 @@ int main(void) {
         FILE *f = fopen(chg, "rb");
         if (!f) {
             char cmd[1024];
+            /* mkdir -p: this block runs BEFORE ensure_test_clip, so on a
+             * clean checkout /tmp/vidtest does not exist yet and ffmpeg
+             * fails silently, leaving scene-detect with no input (the
+             * "found change points" failure). Create the dir here too. */
             snprintf(cmd, sizeof(cmd),
+                     "mkdir -p \"/tmp/vidtest\" && "
                      "\"%s\" -y -f lavfi -i \"testsrc=size=320x240:rate=25:duration=2\" "
                      "-f lavfi -i \"testsrc2=size=320x240:rate=25:duration=2\" "
                      "-filter_complex \"[0][1]concat=n=2[v]\" -map \"[v]\" -c:v mpeg4 \"%s\" >/dev/null 2>&1",
                      FFmpeg_BIN, chg);
             system(cmd);
+            /* Assert it landed, so a fixture failure is reported here
+             * rather than as a confusing downstream detector failure. */
+            FILE *made = fopen(chg, "rb");
+            if (!made) { printf("  [FAIL] ffmpeg did not produce %s\n", chg); failures++; }
+            else { fclose(made); printf("  [OK] synthesized %s\n", chg); }
         } else fclose(f);
     }
 

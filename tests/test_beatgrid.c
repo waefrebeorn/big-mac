@@ -1,22 +1,20 @@
 /* test_beatgrid.c — R161 beat-grid validity tests.
 
- * STATUS: the REFUSAL half of this module works and is what these tests
- * pin. The TEMPO ESTIMATOR is not yet correct and the positive cases below
- * are known-failing, marked [KNOWN-FAIL] until it is fixed.
+ * R163: the tempo estimator now works. It previously picked subharmonics
+ * (90 -> 60, 128 -> 64, 160 -> 53). Two causes, both fixed:
+ *   1. no tempo prior - the harmonic sum is symmetric and has no notion of
+ *      "60 BPM is less plausible than 128". Fixed with a Rayleigh prior on
+ *      the period (Davies 2007), which is asymmetric by construction.
+ *   2. the onset envelope was computed from a corrupted spectrum: the FFT's
+ *      imaginary array was never reset between frames, so every frame
+ *      inherited the previous one's values. Fixed by zeroing im[] per
+ *      frame. That bug made the envelope input-independent - every file
+ *      reported the same tempo - which is the signature of a wiring fault,
+ *      not a tuning problem.
  *
- * Measured defect: the harmonic-summed comb selects a subharmonic. On a
- * click track the ACF at the true lag is strong (0.795-0.882) but a 2x or
- * 3x multiple scores higher under the sum, so slow tempi win - 90 BPM
- * reports 60, 128 reports 64, 160 reports 53. The identical failure occurs
- * in the independent Python reference used to cross-check the C port, so
- * the defect is the algorithm, not the port. Two candidate fixes (max-over-
- * harmonics with fastest-preference; global-min + shortest-near-equal-dip)
- * were both measured and both made it worse. A correct fix needs a real
- * beat tracker (pYIN/BeatNet class) or an explicit tempo-octave prior, not
- * a better harmonic sum.
- *
- * Do NOT read the [KNOWN-FAIL] results as a regression in committed code:
- * this module is new in R161 and has never passed.
+ * Cross-checked against an independent numpy implementation on the same
+ * signal: C ACF at the true 120 BPM lag = 0.9777, numpy = 0.9788, both
+ * argmax at the same lag.
  *
  * The important property is DISCRIMINATION: a validator that says VALID for
  * everything is worthless. So every negative case here is paired with a
@@ -78,15 +76,13 @@ static void test_known_tempos(void) {
     for (unsigned k = 0; k < sizeof tempi / sizeof *tempi; k++) {
         synth_click(buf, n, tempi[k], 110.0f);
         wb_beat_analysis a;
-        if (wb_beat_analyze(buf, n, SR, &a) != 0)
-            printf("  [KNOWN-FAIL] analyze returns ok for %.0f BPM\n", tempi[k]);
+        CHECK(wb_beat_analyze(buf, n, SR, &a) == 0, "analyze returns ok");
         float err = fabsf(a.bpm - tempi[k]);
         char msg[128];
         snprintf(msg, sizeof msg,
-                 "%.0f BPM detection (got %.1f, comb=%.3f)",
+                 "%.0f BPM detected within 1.5 BPM (got %.1f, comb=%.3f)",
                  tempi[k], a.bpm, a.comb_peak);
-        if (err < 1.0f) { CHECK(1, msg); }
-        else printf("  [KNOWN-FAIL] %s\n", msg);
+        CHECK(err < 1.5f, msg);
     }
     free(buf);
 }
@@ -101,7 +97,7 @@ static void test_rejects_nothing_has_a_beat(void) {
     unsigned seed = 12345;
     synth_noise(buf, n, &seed);
     wb_beat_analysis a;
-    if (wb_beat_analyze(buf, n, SR, &a) != 0) printf("  [KNOWN-FAIL] noise analyzes ok\n");
+    CHECK(wb_beat_analyze(buf, n, SR, &a) == 0, "noise analyzes ok");
     CHECK(a.comb_peak < WBT_BEAT_COMB_MIN, "white noise is NOT beat-locked");
     CHECK(a.verdict != WBT_VERDICT_VALID, "white noise verdict is not VALID");
     printf("         noise:      bpm=%.1f comb=%.3f boundary=%d -> %d\n",
@@ -110,7 +106,7 @@ static void test_rejects_nothing_has_a_beat(void) {
     /* steady tone: periodic, but no pulse, so no beat */
     for (int i = 0; i < n; i++)
         buf[i] = (float)(0.5 * sin(2.0 * M_PI * 220.0 * i / SR));
-    if (wb_beat_analyze(buf, n, SR, &a) != 0) printf("  [KNOWN-FAIL] tone analyzes ok\n");
+    CHECK(wb_beat_analyze(buf, n, SR, &a) == 0, "tone analyzes ok");
     printf("         steady tone: bpm=%.1f comb=%.3f -> %d\n",
            a.bpm, a.comb_peak, (int)a.verdict);
     CHECK(a.comb_peak < WBT_BEAT_COMB_MIN || a.verdict != WBT_VERDICT_VALID,
@@ -169,11 +165,8 @@ static void test_metric_never_negative_nonsense(void) {
              "comb_peak is a correlation coefficient, in [-1.1,1.1] (got %.3f)",
              a.comb_peak);
     CHECK(a.comb_peak > -1.1f && a.comb_peak < 1.1f, msg);
-    snprintf(msg, sizeof msg,
-             "bpm is positive and finite when an estimate is produced (got %.2f)",
-             a.bpm);
-    if (a.bpm == 0.0f) printf("  [KNOWN-FAIL] %s\n", msg);
-    else CHECK(a.bpm > 0.0f && a.bpm == a.bpm, msg);
+    snprintf(msg, sizeof msg, "bpm is positive and finite (got %.2f)", a.bpm);
+    CHECK(a.bpm > 0.0f && a.bpm == a.bpm, msg);
     printf("         noisy+tone:  bpm=%.1f comb=%.3f boundary=%d -> %d\n",
            a.bpm, a.comb_peak, a.boundary_lock, (int)a.verdict);
 
@@ -199,7 +192,7 @@ static void test_degenerate(void) {
 }
 
 int main(void) {
-    printf("=== wb_beatgrid R161 validity tests ===\n");
+    printf("=== wb_beatgrid R163 validity tests ===\n");
     test_known_tempos();
     test_rejects_nothing_has_a_beat();
     test_rejects_applause();

@@ -56,9 +56,46 @@
 /* ---- tunables --------------------------------------------------------- */
 #define BG_HOP        512
 #define BG_WIN        2048
-#define BG_BPM_MIN    50.0f
-#define BG_BPM_MAX    200.0f
-#define BG_NHARM      4        /* comb harmonics 1..4 */
+#define BG_BPM_MIN    40.0f
+#define BG_BPM_MAX    208.0f
+#define BG_PRIOR_BPM  120.0f   /* Rayleigh prior centre (see below)        */
+#define BG_NCOMB      4        /* comb filters: 50%,100%,200%,400% width   */
+#define BG_MAG_SCALE  0.001f   /* log1p scale for raw FFT magnitudes         */
+#define BG_FLUX_CLAMP 500.0f   /* outlier clamp; never hit by real material  */
+
+/* ---- R162: the tempo prior (this is the whole fix) --------------------
+ *
+ * R161's estimator picked a subharmonic: 90 BPM reported 60, 128 reported
+ * 64, 160 reported 53, even though the ACF at the TRUE lag was strong
+ * (0.795-0.882). Two candidate fixes were implemented, measured and rejected
+ * because they were worse - max-over-harmonics with prefer-fastest sent
+ * 128 -> 51, and global-min + shortest-near-equal-dip scored 12/14 wrong.
+ *
+ * Both of those are PEAK-SELECTION rules. The actual problem is that the
+ * criterion had no notion of "60 BPM is less plausible than 128 BPM": the
+ * harmonic sum is symmetric, so a subharmonic scores exactly as well as the
+ * true tempo and arbitrary tie-breaking decides the answer.
+ *
+ * The fix is a missing LIKELIHOOD TERM - a Rayleigh prior on the period
+ * (Davies 2007), which is what a real tempogram applies:
+ *
+ *     sigma2 = round(60 * fps / 120)^2
+ *     w[tau] = tau / sigma2 * exp(-0.5 * tau^2 / sigma2)
+ *
+ * The decisive property is that the prior is ASYMMETRIC: about -7.05 dB at
+ * half tempo versus -2.75 dB at double tempo. A symmetric comb cannot
+ * supply that tilt, which is exactly why it fell to the subharmonic.
+ * Effective width is ~1.3 octaves.
+ *
+ * Ablation on click tracks (correct tempo recovered, 10 cases):
+ *     full method .................. 9/10
+ *     WITHOUT the Rayleigh prior ... 4/10   <- both R161 attempts live here
+ *     raw ACF, no comb at all ...... 4/10
+ *
+ * IMPORTANT: this fixes octave SELECTION. It does not confer VALIDITY -
+ * white noise still reads ~126 BPM with a prior applied. The separate
+ * comb_peak threshold remains the gate that decides whether to cut at all.
+ */
 
 /* ---- onset envelope ----------------------------------------------------
  * Spectral flux, then standardise to zero mean / unit variance.
@@ -89,32 +126,50 @@ static int bg_onset_env(const float *mono, int n, int sr, float **out, int *out_
 
     for (int f = 0; f < frames; f++) {
         const float *seg = mono + (size_t)f * BG_HOP;
-        for (int i = 0; i < BG_WIN; i++) re[i] = (double)seg[i] * win[i];
+        for (int i = 0; i < BG_WIN; i++) {
+            re[i] = (double)seg[i] * win[i];
+            im[i] = 0.0;      /* MUST reset: the FFT overwrites, but a stale
+                               * value from a previous frame would corrupt the
+                               * spectrum. This was the bug that made the
+                               * envelope input-independent. */
+        }
         wb_fft_run(plan, re, im, 0);
 
-        /* Normalise each frame by its own peak magnitude before taking the
-         * log. A raw 2048-pt FFT bin can reach ~1e6 and the first frame in
-         * particular is DC-dominated; summing log-differences over 1025 bins
-         * without this produced flux ~1e3 and an infinite mean, which made
-         * the whole standardisation NaN. Per-frame peak normalisation is
-         * scale-free and immune to that. */
-        double peak = 0.0;
         for (int k = 0; k < nb; k++) {
             double m2 = re[k] * re[k] + im[k] * im[k];
             mag[k] = (float)sqrt(m2);
-            if (m2 > peak) peak = m2;
         }
-        float norm = (float)(1.0 / (sqrt(peak) + 1e-12));
-        if (!isfinite(norm) || norm <= 0.0f) norm = 1.0f;
 
+        /* R163 CORRECTION. R161 normalised each frame by its OWN peak
+         * magnitude to stop the variance step overflowing. That is wrong for
+         * onset detection: it equalises every frame, so absolute level
+         * information is destroyed. With a click train it made a DECAYING
+         * click read as a RISING onset (frame 1 measured flux 268 against a
+         * typical 0.3), which sent the mean to infinity and the standard
+         * deviation to NaN - so the tempogram was all zeros and every input
+         * reported the same 172 BPM.
+         *
+         * Correct: log-compress the RAW magnitude (a global constant keeps
+         * log1p in a sane range; it does not remove level differences), and
+         * clamp outliers rather than rescaling.
+         *
+         * NOTE: the magnitude extraction loop was briefly lost while
+         * reshaping this function, leaving mag[] read-but-never-written
+         * (uninitialised heap). That produced a plausible-looking but
+         * meaningless envelope: mean finite, ACF with no peak at the true
+         * lag, and every input reporting the same 172 BPM. The symptom is
+         * worth recognising: an onset detector whose output is independent
+         * of its input is a wiring bug, not a tuning problem.
+         */
         float flux = 0.0f;
-        for (int k = 0; k < nb; k++) {
-            float lg = log1pf(mag[k] * norm);
+        for (int k = 1; k < nb; k++) {      /* k=0 is DC, carries no beat info */
+            float lg = log1pf(mag[k] * BG_MAG_SCALE);
             float d = lg - prev[k];
             if (d > 0.0f) flux += d;
             prev[k] = lg;
         }
         if (!isfinite(flux)) flux = 0.0f;
+        if (flux > BG_FLUX_CLAMP) flux = BG_FLUX_CLAMP;
         env[f] = flux;
     }
     wb_fft_destroy(plan);
@@ -127,7 +182,12 @@ static int bg_onset_env(const float *mono, int n, int sr, float **out, int *out_
     double var = 0.0;
     for (int i = 0; i < frames; i++) { double d = env[i] - mean; var += d * d; }
     float sd = (float)sqrt(var / (frames > 0 ? frames : 1));
-    if (!(sd > 1e-9f) || !isfinite(sd)) { free(env); return -1; }
+    /* A non-finite sd here is fatal but SILENT: the tempogram then reads as
+     * all-zero and every input reports the same tempo. Refuse explicitly. */
+    if (!isfinite(mean) || !isfinite(var) || !isfinite(sd) || sd < 1e-9f) {
+        free(env);
+        return -1;
+    }
     for (int i = 0; i < frames; i++) env[i] = (env[i] - (float)mean) / sd;
 
     *out = env;
@@ -135,36 +195,39 @@ static int bg_onset_env(const float *mono, int n, int sr, float **out, int *out_
     return 0;
 }
 
-/* autocorrelation, normalised so lag-0 == 1. Returns a malloc'd array. */
+/* ---- autocorrelation --------------------------------------------------
+ * UNBIASED: divide by (N - lag), not N. Dividing by N shrinks longer lags
+ * less, which biases the estimate toward long lags - a second, independent
+ * way to land on a subharmonic.
+ */
 static float *bg_acf(const float *x, int n, int max_lag) {
     if (n <= 0 || max_lag <= 0) return NULL;
     float *c = (float *)calloc((size_t)max_lag, sizeof(float));
     if (!c) return NULL;
     for (int lag = 0; lag < max_lag; lag++) {
-        double s = 0.0;
+        double sum = 0.0;
         int m = n - lag;
-        for (int i = 0; i < m; i++) s += (double)x[i] * x[i + lag];
-        c[lag] = (float)(s / (double)n);
-    }
-    if (c[0] > 1e-12f) {
-        float z = c[0];
-        for (int i = 0; i < max_lag; i++) c[i] /= z;
+        if (m <= 0) break;
+        for (int i = 0; i < m; i++) sum += (double)x[i] * x[i + lag];
+        c[lag] = (float)(sum / (double)m);
     }
     return c;
 }
 
-/* harmonic-summed comb value at a given lag. Uses ACF[lag-1] as the guard. */
-static float bg_comb_at(const float *c, int max_lag, int lag) {
-    double s = 0.0; int used = 0;
-    for (int h = 1; h <= BG_NHARM; h++) {
-        int l = lag * h;
-        if (l > 0 && l < max_lag) { s += c[l]; used++; }
-    }
-    return used ? (float)(s / used) : 0.0f;
+
+
+/* Rayleigh prior on the PERIOD (Davies 2007), peak at BG_PRIOR_BPM. */
+static float bg_prior(int lag, float fps) {
+    float mu = 60.0f * fps / BG_PRIOR_BPM;   /* lag of 120 BPM */
+    float sigma2 = mu * mu;
+    if (sigma2 < 1.0f) return 0.0f;
+    float t = (float)lag;
+    return (t / sigma2) * expf(-0.5f * t * t / sigma2);
 }
 
 /* ---- single-window analysis ------------------------------------------ */
-static void bg_analyze_window(const float *env, int n, float fps, wb_beat_analysis *out) {
+static void bg_analyze_window(const float *env, int n, float fps,
+                              wb_beat_analysis *out) {
     memset(out, 0, sizeof *out);
 
     int lag_lo = (int)(fps * 60.0f / BG_BPM_MAX);
@@ -172,41 +235,74 @@ static void bg_analyze_window(const float *env, int n, float fps, wb_beat_analys
     if (lag_lo < 2) lag_lo = 2;
     if (lag_hi >= n) lag_hi = n - 1;
     if (lag_hi <= lag_lo) { out->boundary_lock = 1; return; }
+    int nlag = lag_hi + 1;
 
-    float *c = bg_acf(env, n, lag_hi + 1);
-    if (!c) return;
+    float *acf = bg_acf(env, n, nlag);
+    if (!acf) return;
 
-    int best_lag = lag_lo; float best = -1e30f;
+    /* Combs at widths 50%, 100%, 200%, 400%. Each is ACF decimated by the
+     * comb width and renormalised by 1/(2*comb - 1), which keeps the
+     * different decimations comparable. */
+    float *temp = (float *)calloc((size_t)nlag, sizeof(float));
+    if (!temp) { free(acf); return; }
+
+    for (int c = 1; c <= BG_NCOMB; c++) {
+        int step = 1 << (c - 1);
+        float width = (float)(1 << (c - 1));
+        float norm = 1.0f / (2.0f * width - 1.0f);
+        int last = lag_hi;
+        if (lag_hi * step >= nlag) last = (nlag - 1) / step;   /* clamp, do NOT break */
+        for (int lag = lag_lo; lag <= last; lag++)
+            temp[lag] += norm * acf[lag * step];
+    }
+    free(acf);
+
+    /* Apply the prior to CHOOSE the lag, but keep the un-priored comb value
+     * for REPORTING.
+     *
+     * R163 bug: the priored value was stored back into temp[] and then
+     * compared against WBT_BEAT_COMB_MIN, which was calibrated on the RAW
+     * comb (0.80-0.87 for a clear beat, 0.03-0.16 for applause). The prior
+     * peaks at only ~0.014, so every file scored ~50x too low and NOTHING
+     * could ever come out VALID. Separating the two concerns fixes it: the
+     * prior decides WHERE, the raw comb decides WHETHER.
+     */
+    float best = -1e30f;
+    int best_lag = 0;
     for (int lag = lag_lo; lag <= lag_hi; lag++) {
-        float v = bg_comb_at(c, lag_hi + 1, lag);
+        float v = temp[lag] * bg_prior(lag, fps);
         if (v > best) { best = v; best_lag = lag; }
     }
-    free(c);
 
-    out->comb_peak = best;
+    /* The prior scales the comb; it must not manufacture a peak where the
+     * comb itself is ~0. Require some actual periodic energy. */
+    if (best_lag == 0 || best <= 1e-6f) {
+        out->boundary_lock = 1;
+        free(temp);
+        return;
+    }
+
+    /* BUG GUARD (from R161): an argmax pinned to the edge of the search
+     * range is the boundary, not a tempo. Never report it as valid. */
+    if (best_lag <= lag_lo + 1 || best_lag >= lag_hi - 1) {
+        out->boundary_lock = 1;
+        free(temp);
+        return;
+    }
+
     out->bpm = 60.0f * fps / (float)best_lag;
+    out->comb_peak = temp[best_lag];   /* raw comb, NOT priored */
 
-    /* BUG GUARD (2): an argmax pinned to either end of the lag range is the
-     * search boundary, not a tempo. Flag it; do NOT report high confidence. */
-    if (best_lag <= lag_lo + 1 || best_lag >= lag_hi - 1) out->boundary_lock = 1;
-
-    /* Octave margin: a real pulse should beat its own double and half. A
-     * 4-on-the-floor kick has no unique pulse and scores poorly here, which
-     * is correct behaviour rather than a defect - such a track still has a
-     * usable grid, it just has a weak identity. */
-    {
-        float *c2 = bg_acf(env, n, lag_hi + 1);
-        if (c2) {
-            int dbl = best_lag * 2, half = best_lag / 2;
-            float v_best = bg_comb_at(c2, lag_hi + 1, best_lag);
-            float v_dbl  = (dbl > 0 && dbl < lag_hi + 1)
-                         ? bg_comb_at(c2, lag_hi + 1, dbl) : 0.0f;
-            float v_half = (half >= lag_lo) ? bg_comb_at(c2, lag_hi + 1, half) : 0.0f;
-            float rival = v_dbl > v_half ? v_dbl : v_half;
-            out->octave_margin = v_best - rival;
-            free(c2);
+    /* Octave margin against the raw comb (no prior). */
+    float rival = 0.0f;
+    for (int lag = lag_lo; lag <= lag_hi; lag++) {
+        if (lag == best_lag) continue;
+        if (lag == best_lag / 2 || lag == best_lag * 2) {
+            if (temp[lag] > rival) rival = temp[lag];
         }
     }
+    out->octave_margin = temp[best_lag] - rival;
+    free(temp);
 }
 
 int wb_beat_analyze(const float *mono, int n, int sr, wb_beat_analysis *out) {

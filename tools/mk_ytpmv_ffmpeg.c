@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 
 /* ============ MIDI Parser (same as mk_smb_ytpmv) ============ */
 
@@ -42,7 +43,7 @@ static const char *ffmpeg_path(void) {
     if (!path[0]) {
         const char *p = getenv("FFMPEG");
         if (p) { snprintf(path, sizeof(path), "%s", p); }
-        else { snprintf(path, sizeof(path), "/Users/waefrebeorn/.local/bin/ffmpeg"); }
+        else { snprintf(path, sizeof(path), "%s", wb_tool_path("ffmpeg")); }
     }
     return path;
 }

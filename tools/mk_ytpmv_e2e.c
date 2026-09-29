@@ -24,9 +24,10 @@
 #include <dirent.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
-#define DEPOT_PATH "/Users/waefrebeorn/ytpmv_assets"
+#define DEPOT_PATH wb_asset_dir()
 #define MAX_EVENTS 1024
 #define SAMPLE_RATE 44100
 #define MAX_CLIPS 256

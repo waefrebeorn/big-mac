@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wbus/wbus_cgiexport.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_mesh.h"
 
 static int failures = 0, checks = 0;
@@ -42,9 +43,11 @@ int main(void) {
     CHECK(rc == 0, "cgi overlay export succeeded");
 
     /* probe output */
-    FILE *p = popen("/Users/waefrebeorn/homebrew/bin/ffprobe -v quiet "
-                    "-show_entries stream=codec_type "
-                    "-of csv=p=0 /tmp/wb_cgi_out.mp4", "r");
+    char probe[512];
+    snprintf(probe, sizeof probe,
+             "\"%s\" -v quiet -show_entries stream=codec_type "
+             "-of csv=p=0 /tmp/wb_cgi_out.mp4", wb_tool_path("ffprobe"));
+    FILE *p = popen(probe, "r");
     char line[64];
     int nvideo = 0, naudio = 0;
     while (fgets(line, sizeof line, p)) {
@@ -56,10 +59,13 @@ int main(void) {
     CHECK(naudio >= 1, "output has audio stream");
 
     /* extract a frame mid-overlay and one before it; they must differ */
-    system("/Users/waefrebeorn/.local/bin/ffmpeg -y -ss 0.2 -i /tmp/wb_cgi_out.mp4 "
-           "-frames:v 1 /tmp/wb_before.png >/dev/null 2>&1");
-    system("/Users/waefrebeorn/.local/bin/ffmpeg -y -ss 1.5 -i /tmp/wb_cgi_out.mp4 "
-           "-frames:v 1 /tmp/wb_during.png >/dev/null 2>&1");
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "\"%s\" -y -ss 0.2 -i /tmp/wb_cgi_out.mp4 "
+             "-frames:v 1 /tmp/wb_before.png >/dev/null 2>&1", wb_tool_path("ffmpeg"));
+    system(cmd);
+    snprintf(cmd, sizeof cmd, "\"%s\" -y -ss 1.5 -i /tmp/wb_cgi_out.mp4 "
+             "-frames:v 1 /tmp/wb_during.png >/dev/null 2>&1", wb_tool_path("ffmpeg"));
+    system(cmd);
     long dsize_b = 0, dsize_d = 0;
     { FILE *f = fopen("/tmp/wb_before.png","rb"); if (f){fseek(f,0,SEEK_END);dsize_b=ftell(f);fclose(f);} }
     { FILE *f = fopen("/tmp/wb_during.png","rb"); if (f){fseek(f,0,SEEK_END);dsize_d=ftell(f);fclose(f);} }

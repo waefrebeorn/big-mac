@@ -16,8 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "wbus/wbus_toolpath.h"
 
-#define ASSET_LIB "/Users/waefrebeorn/Documents/big-mac/assets/characters"
+#define ASSET_LIB "assets/characters"
 #define MAX_PATH 1024
 
 /* ---- Character Database ----------------------------------------------- */

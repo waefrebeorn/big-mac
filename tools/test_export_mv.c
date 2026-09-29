@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "wbus/wbus.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_agent.h"
 #include "wbus/wbus_cgiexport.h"
 int main(void){
@@ -12,7 +13,7 @@ int main(void){
     fclose(scr);
     printf("build rc=%d\n", rc);
     int erc = wb_video_export_perf_overlays(s, e,
-        "/Users/waefrebeorn/Documents/big-mac/test_media/musicvideo/mv_test_export.mp4",
+        "test_media/musicvideo/mv_test_export.mp4",
         NULL, WB_VIDEO_CODEC_H264);
     printf("export rc=%d\n", erc);
     wb_engine_destroy(e);

@@ -3,6 +3,7 @@
  * session model, EDL/FCPXML emission, and two-pass voice polish. */
 
 #include "wbus/wbus_agent.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus.h"
 #include "wbus/wbus_video.h"
 #include "wbus/wbus_compositor.h"
@@ -27,8 +28,11 @@ int main(void) {
 
     /* Generate a real test source clip so import/split/EDL exercise real
      * decode + duration (ffmpeg full build). Skipped gracefully if absent. */
-    system("/Users/waefrebeorn/.local/bin/ffmpeg -y -f lavfi -i "
-           "testsrc=duration=4:size=320x240:rate=25 /tmp/agent_src.mp4 >/dev/null 2>&1");
+    char mk[512];
+    snprintf(mk, sizeof mk, "\"%s\" -y -f lavfi -i "
+             "testsrc=duration=4:size=320x240:rate=25 /tmp/agent_src.mp4 >/dev/null 2>&1",
+             wb_tool_path("ffmpeg"));
+    system(mk);
 
     wb_engine *e = wb_engine_create();
     wb_session *s = wb_session_create();

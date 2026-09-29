@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979
@@ -145,24 +146,24 @@ int main(int argc, char **argv) {
         
         /* Create video source for this event's character */
         char video_path[512];
-        snprintf(video_path, 512, "/Users/waefrebeorn/Documents/ytpmv-samples/%s",
-                 ev->name);
+        snprintf(video_path, 512, "%s/%s", wb_samples_root(), ev->name);
         /* Find the actual video file */
         const char *ext = ".mov";
         if (strcmp(ev->name, "bottle") == 0) ext = ".mp4";
-        
+
         char full_path[512];
-        snprintf(full_path, 512, "/Users/waefrebeorn/Documents/ytpmv-samples/%s_*.%s",
-                 ev->name, ext);
-        
-        /* Use glob or just construct the path */
-        /* We know the exact paths from our sample directory */
-        const char *paths[] = {
-            "/Users/waefrebeorn/Documents/ytpmv-samples/brian_09s.mov",
-            "/Users/waefrebeorn/Documents/ytpmv-samples/monkey_woo_1s.mov",
-            "/Users/waefrebeorn/Documents/ytpmv-samples/ted_pizza_61s.mov",
-            "/Users/waefrebeorn/Documents/ytpmv-samples/bottle_explosion_53s.mp4"
-        };
+        snprintf(full_path, 512, "%s/%s_*.%s", wb_samples_root(), ev->name, ext);
+
+        /* The sample library's filenames, resolved against $HOME rather than
+         * baked in. TODO(R169): these four entries are a hardcoded manifest;
+         * a directory scan or an index file would let the library grow
+         * without editing this table. */
+        static char p_brian[512], p_monkey[512], p_ted[512], p_bottle[512];
+        snprintf(p_brian,  sizeof p_brian,  "%s/%s", wb_samples_root(), "brian_09s.mov");
+        snprintf(p_monkey, sizeof p_monkey, "%s/%s", wb_samples_root(), "monkey_woo_1s.mov");
+        snprintf(p_ted,    sizeof p_ted,    "%s/%s", wb_samples_root(), "ted_pizza_61s.mov");
+        snprintf(p_bottle, sizeof p_bottle, "%s/%s", wb_samples_root(), "bottle_explosion_53s.mp4");
+        const char *paths[] = { p_brian, p_monkey, p_ted, p_bottle };
         int char_idx = -1;
         if (strcmp(ev->name, "brian") == 0) char_idx = 0;
         else if (strcmp(ev->name, "monkey") == 0) char_idx = 1;

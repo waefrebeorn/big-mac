@@ -15,9 +15,10 @@
 #include <string.h>
 #include <math.h>
 #include <sys/stat.h>
+#include "wbus/wbus_toolpath.h"
 
 #define SR 44100
-#define FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define FFMPEG wb_tool_path("ffmpeg")
 
 /* Simple JSON parser for our analysis format */
 typedef struct {
@@ -201,7 +202,7 @@ int parse_analysis(const char *path, instrument_sample *samples, int max_samples
         
         /* Find path (construct from name) */
         snprintf(samples[count].path, sizeof(samples[count].path),
-                 "/Users/waefrebeorn/ytpmv_assets/samples_audio/%s", samples[count].name);
+                 "%s/%s", wb_samples_audio_dir(), samples[count].name);
         
         /* Find midi_tag */
         char *midi_pos = strstr(end_quote, "\"midi_tag\":");

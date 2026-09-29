@@ -13,16 +13,24 @@
 #   bm_desktop.sh key "a"           # CGEvent keystroke (or combo like "return")
 #   bm_desktop.sh close             # quit the DAW
 set -u
-APP=/Users/waefrebeorn/Documents/big-mac/build/wb_daw.app
-CLICK=/Users/waefrebeorn/homebrew/bin/cliclick
+# Resolve from the environment, not one account's home (PITFALL 26). The repo
+# root is this script's own parent, so the .app is found wherever it was built.
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP="${WB_DAW_APP:-$REPO/build/wb_daw.app}"
+CLICK="${WB_CLICLICK:-$(command -v cliclick || true)}"
+if [ -z "$CLICK" ]; then
+  for c in "$HOME/homebrew/bin/cliclick" /opt/homebrew/bin/cliclick /usr/local/bin/cliclick; do
+    [ -x "$c" ] && CLICK="$c" && break
+  done
+fi
 CMD="${1:-help}"; shift 2>/dev/null || true
 
 case "$CMD" in
   launch)  open -a "$APP"; sleep 3; echo "launched" ;;
   shot)    OUT="${1:-/tmp/bm_desktop.png}"; screencapture -x "$OUT"; ls -la "$OUT" ;;
-  click)   "$CLICK" c:"$1,$2" ;;
-  type)    "$CLICK" t:"$1" ;;
-  key)     "$CLICK" k:"$1" ;;
+  click)   [ -n "$CLICK" ] || { echo "cliclick not found" >&2; exit 1; }; "$CLICK" c:"$1,$2" ;;
+  type)    [ -n "$CLICK" ] || { echo "cliclick not found" >&2; exit 1; }; "$CLICK" t:"$1" ;;
+  key)     [ -n "$CLICK" ] || { echo "cliclick not found" >&2; exit 1; }; "$CLICK" k:"$1" ;;
   close)   osascript -e 'tell application "Big Mac DAW" to quit' 2>/dev/null || pkill -f wb_daw; echo "closed" ;;
   *) echo "usage: bm_desktop.sh {launch|shot|click X Y|type T|key K|close}" ;;
 esac

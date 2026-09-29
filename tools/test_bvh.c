@@ -4,6 +4,7 @@
 #include <string.h>
 #include <math.h>
 #include "wbus/wbus_bvh.h"
+#include "wbus/wbus_toolpath.h"
 
 #define MAX_CH 768
 #define MAX_JOINTS 128
@@ -11,7 +12,7 @@
 int main(int argc, char **argv) {
     int pass = 1;
 
-    const char *test_file = "/Users/waefrebeorn/Documents/big-mac/ref/amc2bvh/test.bvh";
+    const char *test_file = "ref/amc2bvh/test.bvh";
     if (argc > 1) test_file = argv[1];
 
     printf("=== BVH Parser Test ===\n");

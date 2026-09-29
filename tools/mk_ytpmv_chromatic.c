@@ -15,11 +15,12 @@
 #include <math.h>
 #include <stdint.h>
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
 #define SAMPLE_RATE 44100
 #define MAX_NOTES 16384
-#define FFMPEG_PATH "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define FFMPEG_PATH wb_tool_path("ffmpeg")
 
 static int ogg_to_wav(const char *ogg_path, const char *wav_path) {
     char cmd[2048];

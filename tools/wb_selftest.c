@@ -28,7 +28,8 @@
 #include "wbus_precision.h"   /* Wave2 lane B: G15/G16/G66 */
 #include "wbus_export_job.h"  /* Wave1 G38 */
 #include "wbus_delivery.h"    /* Wave2 G52 */
-#include "wbus/wbus_clip_edit.h" /* Wave2 G14/G23/G64 */
+#include "wbus/wbus_clip_edit.h"
+#include "wbus/wbus_toolpath.h" /* Wave2 G14/G23/G64 */
 #include "wbus_captions.h"    /* G46 SRT roundtrip */
 #include "wbus_transcript.h"  /* G46 */
 
@@ -5217,8 +5218,9 @@ static void test_ytpmv_engine_render_audio(void) {
      * decode path is still exercised. */
     wb_ytpmv_engine engine4;
     wb_ytpmv_engine_init(&engine4);
-    const char *ogg = "/Users/waefrebeorn/ytpmv_assets/samples_audio/"
-                      "spongebob_voices_0011_midi65.ogg";
+    static char ogg[512];
+    snprintf(ogg, sizeof ogg, "%s/spongebob_voices_0011_midi65.ogg",
+             wb_samples_audio_dir());
     if (access(ogg, R_OK) != 0) {
         const char *ff0 = wb_test_ffmpeg();
         char cmd[2048];

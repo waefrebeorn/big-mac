@@ -27,6 +27,7 @@
 #include "wbus_agi.h"
 #include "wbus_captions.h"
 #include "wbus/wbus_transcript.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_perf.h"
 #include "wbus/wbus_agent.h"
 #include "wbus/wbus_wavcache.h"
@@ -2216,9 +2217,11 @@ static void daw_checkpoint(app *a) {
 
 /* Enumerate media files from the standard user folders into the browser list. */
 static void browser_scan(app *a) {
-    static const char *dirs[] = {
-        "/Users/waefrebeorn/Movies", "/Users/waefrebeorn/Music",
-        "/Users/waefrebeorn/Desktop", "/Users/waefrebeorn/Documents",
+    /* $HOME-derived (R168). These were literal, so the browser found nothing
+     * on any other account — the R164 relink fix left them behind. */
+    const char *dirs[] = {
+        wb_media_dir(), wb_music_dir(),
+        wb_desktop_dir(), wb_documents_dir(),
     };
     a->browser_count = 0;
     for (size_t d = 0; d < sizeof(dirs)/sizeof(dirs[0]); d++) {
@@ -3055,7 +3058,7 @@ static int video_import(app *a, const char *path) {
     snprintf(a->vid_source, sizeof(a->vid_source), "%s", path);
     char cmd[512];
     snprintf(cmd, sizeof(cmd), "\"%s\" -i \"%s\" 2>&1 | grep Duration | head -1",
-             a->ffmpeg_path[0] ? a->ffmpeg_path : "/Users/waefrebeorn/.local/bin/ffmpeg", path);
+             a->ffmpeg_path[0] ? a->ffmpeg_path : wb_tool_path("ffmpeg"), path);
     FILE *f = popen(cmd, "r");
     char line[256];
     a->vid_dur = 0.0;
@@ -3075,7 +3078,7 @@ static int video_import(app *a, const char *path) {
     snprintf(cmd, sizeof(cmd),
              "\"%s\" -y -i \"%s\" -vf \"scale=854:480:force_original_aspect_ratio=decrease,pad=854:480:-1:-1:black\" "
              "-c:v libx264 -preset fast -crf 23 -c:a aac -b:a 64k \"%s\" > /dev/null 2>&1",
-             a->ffmpeg_path[0] ? a->ffmpeg_path : "/Users/waefrebeorn/.local/bin/ffmpeg",
+             a->ffmpeg_path[0] ? a->ffmpeg_path : wb_tool_path("ffmpeg"),
              path, proxy_path);
     if (system(cmd) != 0) { fprintf(stderr, "video: proxy generation failed for %s\n", path); return -1; }
     snprintf(a->vid_proxy, sizeof(a->vid_proxy), "%s", proxy_path);
@@ -3142,11 +3145,11 @@ static void video_tab_enter(app *a) {
     a->export_range_mode = 0;                /* G39: WHOLE by default */
     a->export_res_h = 0;                     /* G40: native by default */
     a->delivery_profile_idx = 0;             /* G52: YOUTUBE default */
-    snprintf(a->ffmpeg_path, sizeof(a->ffmpeg_path), "/Users/waefrebeorn/.local/bin/ffmpeg");
-    snprintf(a->whisper_cli_path, sizeof(a->whisper_cli_path),
-             "/Users/waefrebeorn/whisper.cpp/build/bin/whisper-cli");
-    snprintf(a->whisper_model_path, sizeof(a->whisper_model_path),
-             "/Users/waefrebeorn/whisper.cpp/models/ggml-tiny.en-q5_1.bin");
+    /* Resolved at runtime (R168); these used to bake in one account's paths. */
+    snprintf(a->ffmpeg_path, sizeof(a->ffmpeg_path), "%s", wb_tool_path("ffmpeg"));
+    snprintf(a->whisper_cli_path, sizeof(a->whisper_cli_path), "%s", wb_tool_path("whisper-cli"));
+    snprintf(a->whisper_model_path, sizeof(a->whisper_model_path), "%s",
+             wb_whisper_model("ggml-tiny.en-q5_1.bin"));
 }
 
 
@@ -3948,8 +3951,11 @@ static void handle_action(app *a, int act) {
         }
     } else {  /* video tabs 4..7 */
         if (act == 0) {  /* IMPORT demo */
-            const char *dv = "/Users/waefrebeorn/Documents/big-mac/test_media/demo.mp4";
-            if (access(dv, F_OK) != 0) dv = "/Users/waefrebeorn/Videos/demo.mp4";
+            /* The demo clip ships with the project, so anchor it to the
+             * working directory rather than to any one account's $HOME. */
+            const char *dv = "test_media/demo.mp4";
+            if (access(dv, F_OK) != 0) dv = "../test_media/demo.mp4";
+            if (access(dv, F_OK) != 0) dv = "../../test_media/demo.mp4";
             if (access(dv, F_OK) == 0) { daw_checkpoint(a); video_import(a, dv); }
             else printf("video: no demo .mp4 found\n");
         } else if (act == 1) {  /* CAPTIONS */
@@ -5573,8 +5579,11 @@ static void handle_key(app *a, SDL_Keycode k) {
             a->io_in = a->t.song_pos;   /* R067: IN on arrange tabs too */
             printf("mark IN: %.2fs\n", a->io_in / WB_SAMPLE_RATE);
         } else if (a->tab >= 4 && a->tab <= 7) {
-            const char *dv = "/Users/waefrebeorn/Documents/big-mac/test_media/demo.mp4";
-            if (access(dv, F_OK) != 0) dv = "/Users/waefrebeorn/Videos/demo.mp4";
+            /* The demo clip ships with the project, so anchor it to the
+             * working directory rather than to any one account's $HOME. */
+            const char *dv = "test_media/demo.mp4";
+            if (access(dv, F_OK) != 0) dv = "../test_media/demo.mp4";
+            if (access(dv, F_OK) != 0) dv = "../../test_media/demo.mp4";
             if (access(dv, F_OK) != 0) {
                 fprintf(stderr, "video: no demo video found\n");
                 printf("video: ^I — place a .mp4 and restart, or use --file\n");
@@ -6026,12 +6035,11 @@ int main(int argc, char **argv) {
     a->last_lp_col  = -1;
 
     /* video tool paths (FFmpeg + whisper-cli) — set once at startup */
-    snprintf(a->ffmpeg_path, sizeof(a->ffmpeg_path),
-             "/Users/waefrebeorn/.local/bin/ffmpeg");
-    snprintf(a->whisper_cli_path, sizeof(a->whisper_cli_path),
-             "/Users/waefrebeorn/whisper.cpp/build/bin/whisper-cli");
-    snprintf(a->whisper_model_path, sizeof(a->whisper_model_path),
-             "/Users/waefrebeorn/whisper.cpp/models/ggml-tiny.en-q5_1.bin");
+    /* Resolved at runtime (R168); these used to bake in one account's paths. */
+    snprintf(a->ffmpeg_path, sizeof(a->ffmpeg_path), "%s", wb_tool_path("ffmpeg"));
+    snprintf(a->whisper_cli_path, sizeof(a->whisper_cli_path), "%s", wb_tool_path("whisper-cli"));
+    snprintf(a->whisper_model_path, sizeof(a->whisper_model_path), "%s",
+             wb_whisper_model("ggml-tiny.en-q5_1.bin"));
 
     /* R046: --tier N (0=AUDIO..4=AGI) unlocks + activates a workspace tier
      * before the first frame so --screenshot can capture CGI/AGI views. */
@@ -6075,7 +6083,7 @@ int main(int argc, char **argv) {
                     "-f lavfi -i testsrc=size=854x480:rate=10:duration=8 "
                     "-filter_complex \"[1][0]overlay=shortest=1\" "
                     "-c:v libx264 -preset ultrafast \"%s\" >/dev/null 2>&1",
-                    a->ffmpeg_path[0]?a->ffmpeg_path:"/Users/waefrebeorn/.local/bin/ffmpeg", demo);
+                    a->ffmpeg_path[0]?a->ffmpeg_path:wb_tool_path("ffmpeg"), demo);
                 system(dc);
             }
             if (access(demo, F_OK) == 0) {

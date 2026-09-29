@@ -216,6 +216,15 @@ const char *wb_samples_video_dir(void) {
     return b;
 }
 
+const char *wb_samples_root(void) {
+    const char *v = getenv("WB_YTPMV_SAMPLE_ROOT");
+    if (v && v[0]) return v;
+    static char b[WBTP_PATH_MAX];
+    if (home_join(b, sizeof b, "Documents/ytpmv-samples")) return b;
+    snprintf(b, sizeof b, "ytpmv-samples");
+    return b;
+}
+
 const char *wb_samples_oneshot_dir(void) {
     const char *v = getenv("WB_YTPMV_SAMPLES_ONESHOT");
     if (v && v[0]) return v;

@@ -16,9 +16,10 @@
 #include <math.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include "wbus/wbus_toolpath.h"
 
-#define DEPOT "/Users/waefrebeorn/ytpmv_assets/samples_audio"
-#define FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define DEPOT wb_samples_audio_dir()
+#define FFMPEG wb_tool_path("ffmpeg")
 #define MAX_SAMPLES 2048
 #define SR 44100
 #define ANALYSIS_WINDOW 2048

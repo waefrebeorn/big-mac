@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wbus/wbus.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_video.h"
 
 int main(void) {
@@ -50,8 +51,9 @@ int main(void) {
         /* Inspect the exported file with ffprobe for a/v streams. */
         char cmd[1024];
         snprintf(cmd, sizeof(cmd),
-                 "\"/Users/waefrebeorn/homebrew/bin/ffprobe\" -v error -show_entries "
-                 "stream=codec_type -of csv=p=0 \"%s\"", out);
+                 "\"%s\" -v error -show_entries "
+                 "stream=codec_type -of csv=p=0 \"%s\"",
+                 wb_tool_path("ffprobe"), out);
         FILE *p = popen(cmd, "r");
         int has_video = 0, has_audio = 0; char line[64];
         while (p && fgets(line, sizeof(line), p)) {
@@ -92,8 +94,9 @@ int main(void) {
         fclose(pm);
         char pcmd[1024];
         snprintf(pcmd, sizeof(pcmd),
-                 "\"/Users/waefrebeorn/homebrew/bin/ffprobe\" -v error -show_entries "
-                 "stream=codec_name -select_streams v:0 -of csv=p=0 \"%s\"", pmov);
+                 "\"%s\" -v error -show_entries "
+                 "stream=codec_name -select_streams v:0 -of csv=p=0 \"%s\"",
+                 wb_tool_path("ffprobe"), pmov);
         FILE *pp = popen(pcmd, "r");
         char vcodec[32] = "";
         if (pp) { if (fgets(vcodec, sizeof(vcodec), pp)) { /* keep */ } pclose(pp); }

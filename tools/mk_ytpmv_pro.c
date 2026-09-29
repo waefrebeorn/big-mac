@@ -17,11 +17,12 @@
 #include <math.h>
 #include <stdint.h>
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
-#define DEPOT "/Users/waefrebeorn/ytpmv_assets"
-#define FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
-#define PYTHON "/Users/waefrebeorn/homebrew/bin/python3"
+#define DEPOT wb_asset_dir()
+#define FFMPEG wb_tool_path("ffmpeg")
+#define PYTHON wb_tool_path("python3")
 
 int main(int argc, char **argv) {
     if (argc < 4) {
@@ -159,7 +160,9 @@ int main(int argc, char **argv) {
 
     /* Step 7: Render MP4 with video background */
     printf("Rendering MP4...\n");
-    const char *video_bg = "/Users/waefrebeorn/ytpmv_assets/samples_video/misc_spongebob_official_SpongeBob and Patrick_0050_midi62.mp4";
+    static char video_bg_p[512];
+    snprintf(video_bg_p, sizeof video_bg_p, "%s/misc_spongebob_official_SpongeBob and Patrick_0050_midi62.mp4", wb_samples_video_dir());
+    const char *video_bg = video_bg_p;
     int ret = wb_ytpmv_engine_render_mp4(&engine, output_path, FFMPEG, video_bg);
 
     /* Cleanup */

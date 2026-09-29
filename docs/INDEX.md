@@ -361,3 +361,33 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Next: tools/ still holds 84 across 24 files, in two halves — tool paths
   (mechanical) and hardcoded sample FILENAMES inside asset roots, where the
   real fix is a manifest or a directory scan rather than a path resolver.
+
+## R169 — the tools/ half of the PITFALL 26 class
+- `docs/R169-toolpath-tools-half.md` — R168 closed the class in src/ and left
+  tools/ at 84 occurrences across 24 files. **Both halves are now closed; tools/
+  has zero live baked account paths** (the two remaining grep hits are comments
+  recording the R164/R168 history).
+- Tool paths (36) -> wb_tool_path(); asset roots (10) -> wb_asset_dir() /
+  wb_samples_*_dir(); project fixtures (4) -> working-directory relative, since
+  test_media/ and ref/ ship WITH the repo and were pointing into one account's
+  checkout from a file inside that same checkout. New accessor
+  wb_samples_root() for the separate ~/Documents/ytpmv-samples library.
+  bm_desktop.sh derives its .app from the script's own parent and now fails
+  loudly when cliclick is missing instead of silently doing nothing.
+- Three more hand-rolled resolvers surfaced while doing it (mk_ytpmv_ffmpeg.c,
+  wb_analyze_clip.c, wb_daw.c's ffmpeg_path field) - the duplication R168
+  predicted had spread further than the count showed.
+- Four bugs, three of them mine. R168's format-string trap recurred at once: I
+  added the %s and missed the argument in build_instrument.c, mk_ytpmv_engine.c
+  and wb_ytpmv_render.c. The subtler one: a python regex r'_midi(\d+)' inside a
+  C string, whose % was being eaten by snprintf as a conversion. Also a NULL
+  terminating a list whose loop still ran on sizeof, calling access(NULL,...).
+  `clang -fsyntax-only -Wformat=2` over every changed file catches all of them
+  in one pass, before the build. One pre-existing bug fixed alongside: a
+  failure path printed rc=%d with a string, reporting garbage and never naming
+  the file.
+- Suite: build 0 errors, 1374 checks / 0 failures across 16 gates. Verified past
+  the gates: wb_analyze_clip analysed a real clip end to end.
+- Next: the sample LIBRARY contents are still compiled in - four filenames in
+  wb_ytpmv_render.c and a fifth by full title in two generators. The root
+  resolves now; the manifest does not. A real design change, so its own cycle.

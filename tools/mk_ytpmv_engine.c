@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdint.h>
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
 #define SAMPLE_RATE 44100
@@ -109,14 +110,17 @@ int main(int argc, char **argv) {
     snprintf(cmd, sizeof(cmd),
         "python3 -c \""
         "import os, re\n"
-        "depot = '/Users/waefrebeorn/ytpmv_assets/samples_audio'\n"
+        "depot = '%s'\n"
         "for f in sorted(os.listdir(depot)):\n"
         "    if not f.endswith('.ogg'): continue\n"
         "    if '%s' not in f.lower(): continue\n"
-        "    m = re.search(r'_midi(\\d+)', f)\n"
+        /* The %% below is the python regex quantifier, doubled so snprintf
+         * does not consume it as a conversion - it was silently eating the
+         * `character` argument before this was caught. */
+        "    m = re.search(r'_midi(%%\\d+)', f)\n"
         "    if m:\n"
         "        print(f'{m.group(1)}|{os.path.join(depot, f)}')\n"
-        "\" 2>/dev/null | head -64", character);
+        "\" 2>/dev/null | head -64", wb_samples_audio_dir(), character);
 
     FILE *fp = popen(cmd, "r");
     if (!fp) { printf("ERROR: cannot scan depot\n"); return 1; }
@@ -274,7 +278,8 @@ int main(int argc, char **argv) {
     wb_smf_free(midi);
 
     if (rc == 0) printf("\n[DONE] %s\n", output_path);
-    else printf("\n[FAIL] rc=%d\n", output_path);
+    /* %d with a string arg - printed the pointer, not the return code. */
+    else printf("\n[FAIL] %s (rc=%d)\n", output_path, rc);
 
     return rc;
 }

@@ -14,14 +14,15 @@
 #include <sys/stat.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
-#define DEPOT "/Users/waefrebeorn/ytpmv_assets"
-#define DEPOT_ONESHOT "/Users/waefrebeorn/ytpmv_assets/samples_oneshot"
-#define DEPOT_AUDIO "/Users/waefrebeorn/ytpmv_assets/samples_audio"
-#define DEPOT_VIDEO "/Users/waefrebeorn/ytpmv_assets/samples_video"
-#define FFMPEG_PATH "/Users/waefrebeorn/.local/bin/ffmpeg"
-#define PYTHON_PATH "/Users/waefrebeorn/homebrew/bin/python3"
+#define DEPOT wb_asset_dir()
+#define DEPOT_ONESHOT wb_samples_oneshot_dir()
+#define DEPOT_AUDIO wb_samples_audio_dir()
+#define DEPOT_VIDEO wb_samples_video_dir()
+#define FFMPEG_PATH wb_tool_path("ffmpeg")
+#define PYTHON_PATH wb_tool_path("python3")
 #define MAX_NOTES 16384
 #define SAMPLE_RATE 44100
 #define MAX_SAMPLES 2048

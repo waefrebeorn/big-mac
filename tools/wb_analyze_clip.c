@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 
 #include "wbus/wbus_video_edit.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_beatgrid.h"
 
 #define W 64
@@ -34,14 +35,12 @@
 #define MAXF 4000
 
 static const char *ff_bin(void) {
-    static char b[512];
+    /* This was a second hand-rolled resolver; it now defers to the shared one
+     * (R168) and only keeps the $FFMPEG override plus fallbacks. The list is
+     * NULL-terminated, so the loop must test the pointer, not sizeof. */
     const char *e = getenv("FFMPEG");
-    if (e && *e) { snprintf(b, sizeof b, "%s", e); return b; }
-    static const char *c[] = {"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg",
-                              "/Users/waefrebeorn/.local/bin/ffmpeg", "/usr/bin/ffmpeg"};
-    for (unsigned i = 0; i < sizeof c / sizeof *c; i++)
-        if (access(c[i], X_OK) == 0) { snprintf(b, sizeof b, "%s", c[i]); return b; }
-    return "ffmpeg";
+    if (e && *e) return e;
+    return wb_tool_path("ffmpeg");
 }
 
 static int run_ff(const char *fmt, ...) {

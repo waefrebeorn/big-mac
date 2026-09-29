@@ -47,6 +47,10 @@ const char *wb_samples_audio_dir(void);/* $WB_YTPMV_SAMPLES_AUDIO or <assets>/sa
 const char *wb_samples_video_dir(void);/* $WB_YTPMV_SAMPLES_VIDEO or <assets>/samples_video */
 const char *wb_samples_oneshot_dir(void);
 
+/* The standalone ytpmv-samples library (video/audio one-shots kept apart from
+ * the asset depot). Override with $WB_YTPMV_SAMPLE_ROOT. */
+const char *wb_samples_root(void);
+
 /* whisper.cpp model file. Resolved from $WB_WHISPER_MODEL, then the usual
  * $HOME location; "" when absent. A model is DATA, not a tool, so it has no
  * PATH fallback — a wrong guess would silently transcribe garbage. */

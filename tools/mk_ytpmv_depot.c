@@ -26,13 +26,14 @@
 #include <sys/stat.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
 #define MAX_SAMPLES 1024
 #define MAX_GS_CLIPS 128
 #define MAX_PATH 512
 #define SAMPLE_RATE 44100
-#define DEPOT_PATH "/Users/waefrebeorn/ytpmv_assets"
+#define DEPOT_PATH wb_asset_dir()
 
 /* Sample metadata from our Python pipeline */
 typedef struct {

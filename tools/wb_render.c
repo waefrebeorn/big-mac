@@ -16,6 +16,7 @@
 #include "wbus.h"
 #include "wb_internal.h"
 #include "wbus/wbus_lufs.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_scenedesc.h"   /* G-SF079 */
 #include "wbus/wbus_graphio.h"   /* G-SF080 v8 */
 #include "wbus/wbus_delivery.h"
@@ -136,9 +137,10 @@ int sf_render_loop_range(wb_anim *an, wb_node *comp, uint8_t *rgba,
      * stdin — no temp files, no disk churn. */
     char cmd[768];
     snprintf(cmd, sizeof cmd,
-        "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+        "%s -y -loglevel error "
         "-f image2pipe -framerate %d -i - -c:v libx264 -preset fast "
-        "-pix_fmt yuv420p -movflags +faststart '%s'", fps, mp4);
+        "-pix_fmt yuv420p -movflags +faststart '%s'",
+        wb_tool_path("ffmpeg"), fps, mp4);
     FILE *pp = popen(cmd, "w");
     if (!pp) return -1;
     int nframes = (int)(dur * fps);
@@ -551,9 +553,9 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--poster") == 0 && i + 3 < argc) {
             char cmd[1024];
             snprintf(cmd, sizeof cmd,
-                "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+                "%s -y -loglevel error "
                 "-ss %s -i '%s' -frames:v 1 -q:v 2 '%s'",
-                argv[i+2], argv[i+1], argv[i+3]);
+                wb_tool_path("ffmpeg"), argv[i+2], argv[i+1], argv[i+3]);
             int rc4 = system(cmd);
             printf("poster rc=%d\n", rc4);
             return rc4 == 0 ? 0 : 1;
@@ -566,14 +568,15 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--gif") == 0 && i + 2 < argc) {
             char cmd[1024];
+            const char *ff = wb_tool_path("ffmpeg");
             snprintf(cmd, sizeof cmd,
-                "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+                "'%s' -y -loglevel error "
                 "-i '%s' -vf \"palettegen=max_colors=256\" "
                 "'/tmp/bm_palette.png' && "
-                "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+                "'%s' -y -loglevel error "
                 "-i '%s' -i /tmp/bm_palette.png -lavfi "
                 "\"paletteuse=dither=sierra2_4a\" '%s'",
-                argv[i+1], argv[i+1], argv[i+2]);
+                ff, argv[i+1], ff, argv[i+1], argv[i+2]);
             int rc5 = system(cmd);
             printf("gif rc=%d\n", rc5);
             remove("/tmp/bm_palette.png");
@@ -650,7 +653,7 @@ int main(int argc, char **argv) {
                             "\"%s\" -y -loglevel error -i \"%s\" "
                             "-i \"%s\" -map 0:v -map 1:a "
                             "-c:v copy -c:a aac -shortest \"%s\"",
-                            "/Users/waefrebeorn/.local/bin/ffmpeg",
+                            wb_tool_path("ffmpeg"),
                             out_mp4, wav, "/tmp/scene_mux.mp4");
                         if (system(cmd) == 0)
                             rename("/tmp/scene_mux.mp4", out_mp4);

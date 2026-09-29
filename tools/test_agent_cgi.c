@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "wbus/wbus_agent.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_assets.h"
 
 static int failures = 0, checks = 0;
@@ -46,7 +47,7 @@ int main(void) {
     CHECK(rc == 0, "cgi-render exported a video");
 
     /* verify output exists + has streams */
-    FILE *p = popen("/Users/waefrebeorn/homebrew/bin/ffprobe -v quiet "
+    FILE *p = popen("\"" "%s"\" -v quiet "
                     "-show_entries stream=codec_type "
                     "-of csv=p=0 /tmp/wb_agent_cgi.mp4", "r");
     char line[64]; int nv = 0;

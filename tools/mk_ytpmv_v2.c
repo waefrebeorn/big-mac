@@ -21,11 +21,12 @@
 #include <sys/stat.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_smf.h"
 
-#define DEPOT "/Users/waefrebeorn/ytpmv_assets"
-#define FFMPEG_PATH "/Users/waefrebeorn/.local/bin/ffmpeg"
-#define PYTHON_PATH "/Users/waefrebeorn/homebrew/bin/python3"
+#define DEPOT wb_asset_dir()
+#define FFMPEG_PATH wb_tool_path("ffmpeg")
+#define PYTHON_PATH wb_tool_path("python3")
 #define MAX_NOTES 16384
 #define SAMPLE_RATE 44100
 #define MAX_SAMPLES 2048
@@ -299,7 +300,9 @@ static int write_wav(const char *path, float *samples, int n_frames) {
 static int render_video(const char *audio_wav, float total_dur, const char *output_mp4) {
     /* Use a looping SpongeBob video as background.
      * Pick a good clip and loop it for the full song duration. */
-    const char *bg_video = "/Users/waefrebeorn/ytpmv_assets/samples_video/misc_spongebob_official_SpongeBob and Patrick_0050_midi62.mp4";
+    static char bg_video_p[512];
+    snprintf(bg_video_p, sizeof bg_video_p, "%s/misc_spongebob_official_SpongeBob and Patrick_0050_midi62.mp4", wb_samples_video_dir());
+    const char *bg_video = bg_video_p;
 
     char cmd[8192];
     snprintf(cmd, sizeof(cmd),

@@ -841,6 +841,9 @@ build/wb_probe_bt: build/tools/probe_beat_times.o $(CORE_OBJS)
 build/wb_vm: build/tools/probe_verdict.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
+build/wb_serprobe: /tmp/ser.c $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ /tmp/ser.c $(CORE_OBJS) -lm $(LIBS)
+
 build/wb_beat_probe: build/tools/wb_beat_probe.o build/src/wb_beatgrid.o build/src/wb_fft.o
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
 

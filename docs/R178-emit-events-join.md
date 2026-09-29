@@ -86,17 +86,39 @@ The writer format is duplicated in the gate on purpose. If the two ever drift,
 the round-trip check fails — which is the point. A format only one side
 believes in is not a format.
 
-## One honest detail
+## A claim in this document, since corrected
 
 The first three cuts carry `note=0`, which the CSV contract defines as "any
-pitch". That is because real phoneme detection reports the first syllable
+pitch". That part holds: real phoneme detection reports the first syllable
 *after* the first beat, so no syllable is active at 0.187 s. The scheduler's
 answer is correct for its input; the input is a detection boundary, not a
-silence. The rendered audio is correspondingly continuous rather than
-percussive (RMS 0.021–0.025 across the timeline) — which is what a YTPMV bed
-sounds like, and is not a defect, but it is a limitation worth naming: the cut
-list knows the beat, and the *clips* are sustaining samples rather than
-one-shots.
+silence.
+
+The rest of that section claimed the audio was "continuous rather than
+percussive" because "the clips are sustaining samples rather than one-shots."
+**That was wrong**, and the measurement that seemed to support it was the
+mistake: the "gaps" probed (t=0.43, 0.94, 1.44 …) were all *inside* shots,
+not between them.
+
+Measured properly, with a cut list that has real gaps — 0.3 s clips separated
+by 0.5 s of silence:
+
+```
+inside a clip  (t=0.15, 0.95):  rms 0.02236, 0.02210
+inside a gap   (t=0.65, 1.45):  rms 0.00000, 0.00000
+```
+
+The assembler clamps each clip to `ev->dur_sec` (`want = ev->dur_sec *
+sample_rate`, then `if (want > c->frames) want = c->frames`), so audio stops
+*exactly* at the cut. The continuity in the R178 render was simply consecutive
+shots butting together — which is what a cut list does.
+
+Two things are worth keeping from this:
+
+- The clamp is correct and was never the problem.
+- A probe at a time I had not first confirmed was inside a gap is not a
+  measurement. The first version of this note asserted a defect on the strength
+  of a sample point that proved nothing.
 
 ## The theme, seventh cycle running
 

@@ -605,3 +605,22 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   11/11 placed, 0 missing -> h264+aac, 336 KB. First finished piece from a source WAV+MP4.
 - Gate: `test_ytpmv_emit` (18 checks) covering the SEAM only - the written file parses, has
   no overlapping cuts, lands on verified beats, and says UNUSABLE when the grid was refused.
+
+## R179 - a reader that got zero frames, and a name that was freed stack
+- `docs/R179-readwav-and-dangling-series.md`
+- `read_wav` read `bits_per_sample` with `fread(..., 2, 1, f)` into a `uint32_t`, so the
+  upper two bytes were stack garbage: `bits = 0x33150010`, and
+  `n_samples = data_size / (bits/8) / channels` divided by 107063786. A valid 705 KB WAV
+  loaded as ZERO frames with no error. Luck-dependent: it only bites when the garbage is
+  nonzero, so the same command worked earlier and stopped after an unrelated edit.
+- `--series` wrote 6 of 11 rows as `b"\xb0\xcaY\xe0\xfe\x7f"`: `series[]` pointed into a
+  local `buf[256]` whose frame had already returned. The renderer counted them as missing.
+- An unknown series vanished silently (5 of 11 missing). The emitter now verifies each
+  character against the audio library and REPORTS the absent ones before writing.
+- `--series` takes a comma-separated list and rotates BY BAR, so a phrase stays on one voice.
+  Result: 11/11 placed, 0 missing, two characters.
+- Gate: `test_ytpmv_emit` extended to 20 checks - no row has an empty character, and every
+  character in the written file resolves in the library.
+- R178's claim that clips bleed past their cuts was WRONG (the gaps probed were inside
+  shots) and is corrected in that document: the assembler clamps to the event duration and
+  audio stops exactly at the cut.

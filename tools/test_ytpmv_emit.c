@@ -26,6 +26,7 @@
 #include <math.h>
 
 #include "wbus/wbus_ytpmv_beatmap.h"
+#include "wbus/wbus_samplelib.h"
 #include "wbus/wbus_ytpmv_scheduler.h"
 #include "wbus/wbus_toolpath.h"
 
@@ -199,6 +200,42 @@ int main(void) {
         if (fp) fclose(fp);
         CHECK(saw_usable, "the header states the grid was USABLE");
         CHECK(rows_read > 0, "the file has data rows after its comments");
+    }
+
+    /* ---- 4b. every character in the CSV must EXIST in the audio library.
+     *
+     * R179: the emitter wrote 11 rows, 6 of which carried b"\xb0\xca\x7f"
+     * instead of a name - freed stack, because the `series[]` pointers aimed
+     * into a local buffer whose frame had already returned. The renderer
+     * counted them as missing and the only clue was a count in a summary.
+     * A character that is not in the library is exactly as silent. */
+    {
+        FILE *fp = fopen(CSV, "r");
+        char line[512];
+        int rows = 0, unknown = 0, empty = 0;
+        char first_bad[128] = {0};
+        while (fp && fgets(line, sizeof line, fp)) {
+            if (line[0] == '#' || line[0] == '\n') continue;
+            float st, d, gain; char ch[64], fx[64]; int note;
+            if (sscanf(line, "%f,%f,%63[^,],%63[^,],%d,%f",
+                       &st, &d, ch, fx, &note, &gain) != 6) continue;
+            rows++;
+            if (ch[0] == 0) { empty++; if (!first_bad[0]) snprintf(first_bad, sizeof first_bad, "<empty>"); continue; }
+            if (wb_slib_count_for(WB_SLIB_AUDIO, ch, 0) == 0) {
+                unknown++;
+                if (!first_bad[0]) snprintf(first_bad, sizeof first_bad, "%s", ch);
+            }
+        }
+        if (fp) fclose(fp);
+        printf("     %d rows, %d unknown characters, %d empty"
+               " (first bad: %s)\n", rows, unknown, empty, first_bad);
+        CHECK(empty == 0, "no row has an EMPTY character");
+        if (rows && wb_slib_count(WB_SLIB_AUDIO) > 0) {
+            CHECK(unknown == 0,
+                  "every character in the CSV resolves in the audio library");
+        } else {
+            CHECK(1, "no library present - character existence not asserted");
+        }
     }
 
     /* ---- 5. a REFUSED grid must say so in the file ---- */

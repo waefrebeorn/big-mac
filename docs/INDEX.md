@@ -673,3 +673,26 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   BUILD-dead-code-and-pattern-rules.md rather than half-fixed on a guess.
 - Note: `wb_sample_slice` is in the default `all:` target and has never produced output.
 - 26 gates, 1610 checks, 0 failures.
+
+## R183 - the count was wrong, and a recipe with no target
+- `docs/R183-parser-count-and-orphan-rule.md`
+- CORRECTION: R180 said six duplicate WAV parsers. There are ELEVEN files with a RIFF
+  parser. The regex matched declared types rather than checking use, and conflated src/
+  with tools/. The safety verdict still holds - both files with the R179 `data_size/(bits/8)`
+  shape declare `int bits = 16`, zero-initialised and correctly typed, so neither has the defect.
+- The parser was never the disease; the BUILD RULE was. `wb_bpm_detect` and `wb_sentence_mix`
+  compiled one .c with no include path, so they could not reach the library and had to carry
+  their own parser. Both now compile an object and link $(CORE_OBJS), as does wb_beat_probe.
+- Three parsers retired: wb_beat_probe, wb_bpm_detect, wb_sentence_mix. All three verified on
+  real media (120.2 bpm on the drum loop, garbage refused with exit 2, 132344-byte WAV out).
+- REMOVED a recipe with no target that had been in the Makefile for years. GNU make attaches
+  it to the current target and an explicit recipe beats a prerequisite rebuild, so it kept
+  firing the ORIGINAL single-file link and overriding the correct rule - which is why
+  wb_sentence_mix failed with `Undefined symbol _wb_wav_read_mono` from a link line that did
+  not match the Makefile on disk. Verified pre-existing via `git show HEAD:Makefile`.
+- Three build attempts were spent on wrong diagnoses (stale .o, stale .d, a hidden second
+  rule) before reading the link line carefully enough to see it was not mine. All three were
+  plausible and testable; they were tested in the wrong order.
+- 8 parsers remain, in tools that are NOT duplicates of the R173 path - different inputs, and
+  none calls wb_ytpmv_render.
+- 26 gates, 1631 checks, 0 failures; wb_selftest 825 checks, 0 failures.

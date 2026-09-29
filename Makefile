@@ -485,8 +485,9 @@ build/wb_sample_seg: tools/wb_sample_seg.c
 build/wb_sample_slice: build/tools/wb_sample_slice.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
-build/wb_bpm_detect: tools/wb_bpm_detect.c
-	$(CC) $(CFLAGS) -o $@ $< -lm
+# R183: links the core - its local WAV parser is gone.
+build/wb_bpm_detect: build/tools/wb_bpm_detect.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 build/wb_ytpmv_render: build/tools/wb_ytpmv_render.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
@@ -498,11 +499,11 @@ build/wb_word_splice: tools/wb_word_splice.c
 	$(CC) $(CFLAGS) -o $@ $< -lm
 
 # ---- R157 Sentence mixer ----
-build/wb_sentence_mix: tools/wb_sentence_mix.c
-	$(CC) $(CFLAGS) -o $@ $< -lm
+# R183: links the core - its local WAV parser is gone.
+build/wb_sentence_mix: build/tools/wb_sentence_mix.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 # ---- R154 YTPMV project model + video director ----
-	$(CC) $(CFLAGS) -o $@ $< -lm
 
 # ---- R143 YTPMV v2 tool (multi-sample, formant-preserving) ----
 
@@ -912,8 +913,11 @@ build/wb_probe_bt: build/tools/probe_beat_times.o $(CORE_OBJS)
 build/wb_vm: build/tools/probe_verdict.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
-build/wb_beat_probe: build/tools/wb_beat_probe.o build/src/wb_beatgrid.o build/src/wb_fft.o
-	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
+# R183: links the core, because its hand-rolled WAV parser is gone and it now
+# calls wb_wav_read_mono. It previously linked exactly three objects, which is
+# why it could not reach the library and had to carry its own parser.
+build/wb_beat_probe: build/tools/wb_beat_probe.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 beat_probe: build/wb_beat_probe
 

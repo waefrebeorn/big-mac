@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "wbus.h"
 #include <stdint.h>
 
 #define MAX_SYLLABLES 256
@@ -54,64 +55,6 @@ static pattern_step_t pattern[MAX_PATTERN];
 static int n_pattern = 0;
 
 /* Load a 16-bit mono WAV */
-static float *load_wav(const char *path, int *out_samples, int *out_sr) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    
-    char hdr[44];
-    if (fread(hdr, 1, 44, f) != 44) { fclose(f); return NULL; }
-    
-    /* Verify WAV */
-    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr+8, "WAVE", 4) != 0) {
-        fclose(f); return NULL;
-    }
-    
-    int sr = *(uint32_t*)(hdr+24);
-    int bps = *(uint16_t*)(hdr+34);
-    int nch = *(uint16_t*)(hdr+22);
-    
-    /* Find data chunk */
-    int data_offset = 44;
-    int data_size = 0;
-    fseek(f, 12, SEEK_SET);
-    while (!feof(f)) {
-        char chunk[4];
-        uint32_t sz;
-        if (fread(chunk, 1, 4, f) != 4) break;
-        if (fread(&sz, 4, 1, f) != 1) break;
-        if (memcmp(chunk, "data", 4) == 0) {
-            data_offset = ftell(f);
-            data_size = sz;
-            break;
-        }
-        fseek(f, sz, SEEK_CUR);
-    }
-    
-    fseek(f, data_offset, SEEK_SET);
-    int n = data_size / 2; /* 16-bit samples */
-    float *s = malloc(n * sizeof(float));
-    if (!s) { fclose(f); return NULL; }
-    
-    int16_t *buf = malloc(data_size);
-    if (!buf) { free(s); fclose(f); return NULL; }
-    fread(buf, 1, data_size, f);
-    fclose(f);
-    
-    /* Convert to float, mix to mono if stereo */
-    if (nch == 1) {
-        for (int i = 0; i < n; i++)
-            s[i] = buf[i] / 32768.0f;
-    } else {
-        for (int i = 0; i < n/2; i++)
-            s[i] = ((float)buf[i*2] + (float)buf[i*2+1]) / 65536.0f;
-        n = n / 2;
-    }
-    free(buf);
-    
-    *out_samples = n;
-    *out_sr = sr;
-    return s;
-}
 
 /* Load syllable definitions */
 static int load_syllables(const char *path) {
@@ -137,9 +80,12 @@ static int load_syllables(const char *path) {
             strncpy(s->label, label_buf, 63);
             strncpy(s->filename, filename_buf, 251);
             
-            /* Load audio */
-            int sr;
-            s->samples = load_wav(s->filename, &s->n_samples, &sr);
+            /* Load audio - R183: the shared reader, not this tool's own
+             * RIFF parser. */
+            int sr = 0;
+            uint32_t n32 = 0;
+            s->samples = wb_wav_read_mono(s->filename, &sr, &n32);
+            s->n_samples = (int)n32;
             if (!s->samples) {
                 fprintf(stderr, "  Warning: cannot load %s\n", s->filename);
                 s->n_samples = 0;

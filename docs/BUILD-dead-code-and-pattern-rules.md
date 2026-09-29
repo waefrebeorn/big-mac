@@ -305,3 +305,26 @@ Two rules:
 The underlying slicer (a median x 2.0 energy threshold) finds only short
 candidates on sustained material. That is a separate defect and is NOT fixed
 here - only the false report is. Recorded rather than half-fixed.
+
+## An orphaned recipe silently overrides a real rule (R183)
+
+The Makefile carried a recipe with no target, for years:
+
+    # ---- R154 YTPMV project model + video director ----
+        $(CC) $(CFLAGS) -o $@ $< -lm          <- no target line above it
+
+GNU make does not reject it. It attaches the recipe to whatever target it
+deemed current and, because a rule with an explicit recipe wins over a
+prerequisite-driven rebuild, it kept firing the ORIGINAL single-file link for
+`build/wb_sentence_mix` long after the rule was correctly rewritten to link
+`$(CORE_OBJS)`. The symptom was `Undefined symbols: _wb_wav_read_mono` from a
+link line that provably did not match the Makefile on disk.
+
+Two rules:
+- After editing a Makefile, read back the RULE you changed and the lines
+  around it. A string replace that consumes a target line can orphan the body.
+- A link error whose command line does not match the Makefile means the
+  Makefile is not the thing running. Check for orphans before anything else.
+
+`git show HEAD:Makefile` had the same orphan, so this predates R183. It is
+removed. The R154 comment remains; the rule it belonged to was already gone.

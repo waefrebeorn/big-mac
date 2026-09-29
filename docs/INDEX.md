@@ -696,3 +696,24 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - 8 parsers remain, in tools that are NOT duplicates of the R173 path - different inputs, and
   none calls wb_ytpmv_render.
 - 26 gates, 1631 checks, 0 failures; wb_selftest 825 checks, 0 failures.
+
+## R184 - a gate for the build system, written wrong twice first
+- `docs/R184-makefile-gate.md`
+- New `tools/test_makefile_rules.c` + `make test_makefile_rules`. make's OWN diagnostics do
+  NOT report an orphan recipe - re-inserting the R183 defect verbatim produces no warning
+  under --warn-undefined-variables - so the check had to be written.
+- The real signature is not "unattached recipe". A blank line and a comment do NOT end a
+  rule, so the orphan became a SECOND line inside the preceding target's recipe. Both lines
+  run, in order, and the second `-o $@` clobbers the first. That is what the gate checks.
+- THE GATE WAS WRONG TWICE FIRST. Draft 1 reported "0 rules, 2 checks" and PASSED the exact
+  input that caused R183. Draft 2 reported 185 false failures on the clean Makefile - it
+  treated space-indented lines as recipes (only TAB indents in make, and ifeq blocks are
+  space-indented), and checked $< / $^ against the target NAME instead of the prerequisite
+  LIST. Draft 3 still failed clean 11 times by skipping any target containing $, discarding
+  the pattern rules $(BUILD)/%.o: %.mm.
+- Each bad draft was caught only by running the gate against the CLEAN Makefile as a control.
+- Checks: no target carries two recipes; every $< / $^ recipe has prerequisites; no recipe
+  links the same target twice.
+- Mutation 4/4, GATE IS LOAD-BEARING. M1 inserts the R183 orphan verbatim at its real line in
+  a copy of the real Makefile - not a toy fixture. Harness kept at tests/mut/.
+- 27 gates, 756 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.

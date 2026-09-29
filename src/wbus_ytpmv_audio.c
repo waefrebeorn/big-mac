@@ -1,5 +1,10 @@
 /* wbus_ytpmv_audio.c — assemble a YTPMV audio track from the sample library.
  *
+ * NOT to be confused with src/wb_ytpmv_audio.c, which is an older R150b module
+ * (LUFS normalisation, crossfades, declicker, phoneme bank). Both are in
+ * CORE_SRCS and both link; they share no symbols. This file owns the
+ * wb_yta_* entry points declared in include/wbus/wbus_ytpmv_audio.h.
+ *
  * See wbus_ytpmv_audio.h for why. Short version: the video half works, the
  * library is indexed, and every audio piece existed but nothing joined them to
  * a timeline. This is that join.

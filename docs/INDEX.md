@@ -529,3 +529,19 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Three mutants caught. Third format-string defect in the repo: a shell pipeline passed to
   `snprintf` ate awk's `%.6f` as its own, printing the literal `0.000000` and reporting a
   working mux as silent.
+
+## R174 — a beat grid you are allowed to cut on
+- `docs/R174-beat-grid.md`
+- Five beat subsystems measured on the same audio: `wb_ytpmv_detect_beats` returned 73
+  beats in an 8-second 120 BPM loop (16 are correct) and reported 202.2 bpm — it returns
+  onset spikes, not beats. `wb_beat_analyze` is trustworthy but gives no times.
+- `wbus_ytpmv_beatmap` closes the gap: verified tempo + a phase SEARCH for the offset
+  that puts onset energy on the grid.
+- Gates on `comb_peak` alone: the built-in phase test has no offset search (it measures a
+  grid pinned to zero) and cmlt is phase-locked, so both reject a valid grid whose
+  downbeat is not at 0.0.
+- Gate: `test_ytpmv_beatmap` (29 checks) against constructed ground truth — 120/100 BPM
+  click trains, a delayed train, an OFF-BEAT train, and noise (refused).
+- 4 of 5 mutants caught; the survivor (an unfalsifiable second gate) was DELETED rather
+  than left as decoration.
+- Real kit verified: 16 beats in 8 s at 120 BPM, phase 0.187, on the kick grid.

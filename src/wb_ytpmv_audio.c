@@ -1,5 +1,9 @@
 /* wb_ytpmv_audio.c — YTPMV Audio Processing Module (R150b)
  *
+ * Per-sample processing: LUFS/RMS normalisation, crossfades, declicker,
+ * zero-crossing trim, phoneme bank. NOT the timeline assembler — that is
+ * src/wbus_ytpmv_audio.c (wb_yta_*), added in R172. Both link; no shared symbols.
+ *
  * High-level audio processing for YTPMV production:
  * 1. Loop point detection (zero-crossing + energy stability)
  * 2. Loudness normalization (LUFS targeting)

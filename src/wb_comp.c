@@ -151,13 +151,8 @@ void wb_comp_process_key(void *inst, wb_sample *L, wb_sample *R, uint32_t n) {
 /* external per-slot wet mix: save dry, run full compressor, blend.
  * w=1.0 -> fully compressed; w=0.0 -> fully dry (no-op save). */
 void wb_comp_inplace_wet(void *inst, wb_sample *L, wb_sample *R, uint32_t n, float w) {
-    if (w >= 1.0f) { wb_comp_process(inst, L, R, n); return; }
-    wb_sample tmpL[4096], tmpR[4096];
-    memcpy(tmpL, L, n * sizeof(wb_sample));
-    memcpy(tmpR, R, n * sizeof(wb_sample));
-    wb_comp_process(inst, L, R, n);
-    for (uint32_t i = 0; i < n; i++) {
-        L[i] = tmpL[i] * (1.0f - w) + L[i] * w;
-        R[i] = tmpR[i] * (1.0f - w) + R[i] * w;
-    }
+    /* R177: was a fixed WB_MAX_BLOCK stack copy of n samples. n is a
+     * whole track from wb_core.c, so this overflowed the stack on every
+     * render with a wet < 1. Now chunked. */
+    wb_wet_blend_inplace(wb_comp_process, inst, L, R, n, w);
 }

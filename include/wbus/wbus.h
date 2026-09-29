@@ -31,10 +31,29 @@ extern "C" {
 #define WB_VERSION "R074-fix1"
 #define WB_MAX_CHANNELS 2
 #define WB_MAX_BLOCK 4096
+
+
 #define WB_MAX_TRACKS 128
 #define WB_MAX_INSERT_SLOTS 8
 
 typedef float wb_sample;
+
+/* Chunked dry/wet blend for the *_inplace_wet insert family (R177).
+ * The previous per-effect versions each copied n samples into a
+ * WB_MAX_BLOCK stack array, where n is a whole track - a stack overflow on
+ * every render with a wet insert. This one chunks any length. */
+typedef void (*wb_wet_process_fn)(void *inst, wb_sample *L, wb_sample *R, uint32_t n);
+void wb_wet_blend_inplace(wb_wet_process_fn process, void *inst,
+                          wb_sample *L, wb_sample *R, uint32_t n, float w);
+void wb_wet_blend_chunked(wb_wet_process_fn process, void *inst,
+                          wb_sample *L, wb_sample *R, uint32_t n, float w);
+int  wb_wet_process_quarantine(wb_wet_process_fn process, void *inst,
+                               wb_sample *L, wb_sample *R, uint32_t n);
+typedef int (*wb_vst3_process_fn)(void *inst, const wb_sample *inL,
+                                  const wb_sample *inR, wb_sample *outL,
+                                  wb_sample *outR, uint32_t n);
+int  wb_vst3_process_quarantine(wb_vst3_process_fn process, void *inst,
+                                wb_sample *L, wb_sample *R, uint32_t n);
 
 #include "wbus_ai_mix.h"
 

@@ -560,3 +560,35 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Cost of the cycle: the gate's own fixture cast samples to short BEFORE scaling, so an
   exponential decay truncated to 0 and the WAV was 8 seconds of silence. A silent fixture is
   indistinguishable from a broken fix.
+
+## R176 - a cut list, not a phoneme list
+- `docs/R176-cut-scheduler.md`
+- Running `mk_ytpmv` on a real 120 BPM groove showed 20 of 24 adjacent segments OVERLAP,
+  most by ~110 ms. The quantizer is correct (all 25 land on a subdivision); the error is
+  categorical - two phonemes sharing a beat are two sounds inside ONE shot, and a cut
+  between them is invisible. A phoneme track says when there is singing, not where to cut.
+- `wbus_ytpmv_scheduler` walks the verified grid and picks a shot length per beat. Cuts land
+  on the grid, never overlap, vary deterministically, are capped against the syllable, and
+  are never under one frame. Measured input: 15 shots, 0 overlaps, every start on-grid to
+  0.0 ms.
+- Gate: `test_ytpmv_scheduler` (41 checks). 7 of 7 mutants caught, including one that HANGS
+  rather than fails.
+- Mutation testing found two real bugs in the new code: the seed was consulted only during
+  silence, so a dense vocal track rendered as a flipbook and a different seed produced
+  identical cuts; and two clamps were unfalsifiable until 200 BPM and a piece ending mid-grid
+  fixtures existed.
+
+## R177 - six stack overflows, and a gate rebuilt twice
+- `docs/R177-stack-overflow-wet-blend.md`
+- Six engine sites copied a CALLER-SUPPLIED length (`frames` for a whole track) into a
+  `WB_MAX_BLOCK` (4096) stack array: 172 KB into 16 KB of stack on every render with a
+  reverb/delay/comp/clap/VST3 insert at wet < 1. The VST3 site had no wet guard at all.
+- All six now route through one chunked helper; the VST3 quarantine keeps its
+  restore-on-fault behaviour via a per-chunk rollback.
+- Found via a NaN in an UNRELATED test: 44 non-finite samples at exactly offsets 2098 and
+  2774 of every 8192-sample block, left channel only. A repeated fixed offset in a block
+  processor is a stride error, not a DSP bug.
+- Gate: `test_wet_blend` (17 checks), forking per case so an overrun is OBSERVED as a killed
+  child. A small-stack thread does not work here: an overflow kills the whole process.
+- 4 of 4 mutants caught - M1/M2 by 10 killed children each, M3/M4 by wrong results.
+- `wb_selftest` is now stable: 3 consecutive byte-identical 825-check runs, zero non-finite.

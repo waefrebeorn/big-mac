@@ -452,33 +452,17 @@ static void stage_bus(wb_engine *e, uint32_t frames) {
             const char *id = tr->insert_ids[s];
             const wb_unit *u = id ? wb_unit_find(id) : NULL;
             if (u && u->vt->process) {
-                wb_sample dryL[WB_MAX_BLOCK], dryR[WB_MAX_BLOCK];
-                if (w < 1.0f) {
-                    memcpy(dryL, tr->bufL, frames * sizeof(wb_sample));
-                    memcpy(dryR, tr->bufR, frames * sizeof(wb_sample));
-                }
-                u->vt->process(ins, tr->bufL, tr->bufR, frames);
-                if (w < 1.0f) {
-                    for (uint32_t i = 0; i < frames; i++) {
-                        tr->bufL[i] = dryL[i] * (1.0f - w) + tr->bufL[i] * w;
-                        tr->bufR[i] = dryR[i] * (1.0f - w) + tr->bufR[i] * w;
-                    }
-                }
+                /* R177: was a fixed WB_MAX_BLOCK stack copy of `frames`
+                 * samples. frames is a whole track, so this overflowed the
+                 * stack on every render with a wet < 1. Now chunked. */
+                wb_wet_blend_chunked(u->vt->process, ins,
+                                     tr->bufL, tr->bufR, frames, w);
             } else if (id && strncmp(id,"clap:",5)==0) {
                 const wb_unit *cu = wb_unit_find("clap");
                 if (cu && cu->vt->process) {
-                    wb_sample dryL[WB_MAX_BLOCK], dryR[WB_MAX_BLOCK];
-                    if (w < 1.0f) {
-                        memcpy(dryL, tr->bufL, frames * sizeof(wb_sample));
-                        memcpy(dryR, tr->bufR, frames * sizeof(wb_sample));
-                    }
-                    cu->vt->process(ins, tr->bufL, tr->bufR, frames);
-                    if (w < 1.0f) {
-                        for (uint32_t i = 0; i < frames; i++) {
-                            tr->bufL[i] = dryL[i] * (1.0f - w) + tr->bufL[i] * w;
-                            tr->bufR[i] = dryR[i] * (1.0f - w) + tr->bufR[i] * w;
-                        }
-                    }
+                    /* R177: same fixed-buffer overflow as the unit site. */
+                    wb_wet_blend_chunked(cu->vt->process, ins,
+                                         tr->bufL, tr->bufR, frames, w);
                 }
             } else if (id && strcmp(id,"comp")==0)   wb_comp_inplace_wet(ins, tr->bufL, tr->bufR, frames, w);
             else if (id && strcmp(id,"reverb")==0)   wb_reverb_inplace_wet(ins, tr->bufL, tr->bufR, frames, w);
@@ -520,33 +504,17 @@ static void stage_effects(wb_engine *e, uint32_t frames) {
             const char *id = tr->insert_ids[s];
             const wb_unit *u = id ? wb_unit_find(id) : NULL;
             if (u && u->vt->process) {
-                wb_sample dryL[WB_MAX_BLOCK], dryR[WB_MAX_BLOCK];
-                if (w < 1.0f) {
-                    memcpy(dryL, tr->bufL, frames * sizeof(wb_sample));
-                    memcpy(dryR, tr->bufR, frames * sizeof(wb_sample));
-                }
-                u->vt->process(ins, tr->bufL, tr->bufR, frames);
-                if (w < 1.0f) {
-                    for (uint32_t i = 0; i < frames; i++) {
-                        tr->bufL[i] = dryL[i] * (1.0f - w) + tr->bufL[i] * w;
-                        tr->bufR[i] = dryR[i] * (1.0f - w) + tr->bufR[i] * w;
-                    }
-                }
+                /* R177: was a fixed WB_MAX_BLOCK stack copy of `frames`
+                 * samples. frames is a whole track, so this overflowed the
+                 * stack on every render with a wet < 1. Now chunked. */
+                wb_wet_blend_chunked(u->vt->process, ins,
+                                     tr->bufL, tr->bufR, frames, w);
             } else if (id && strncmp(id,"clap:",5)==0) {
                 const wb_unit *cu = wb_unit_find("clap");
                 if (cu && cu->vt->process) {
-                    wb_sample dryL[WB_MAX_BLOCK], dryR[WB_MAX_BLOCK];
-                    if (w < 1.0f) {
-                        memcpy(dryL, tr->bufL, frames * sizeof(wb_sample));
-                        memcpy(dryR, tr->bufR, frames * sizeof(wb_sample));
-                    }
-                    cu->vt->process(ins, tr->bufL, tr->bufR, frames);
-                    if (w < 1.0f) {
-                        for (uint32_t i = 0; i < frames; i++) {
-                            tr->bufL[i] = dryL[i] * (1.0f - w) + tr->bufL[i] * w;
-                            tr->bufR[i] = dryR[i] * (1.0f - w) + tr->bufR[i] * w;
-                        }
-                    }
+                    /* R177: same fixed-buffer overflow as the unit site. */
+                    wb_wet_blend_chunked(cu->vt->process, ins,
+                                         tr->bufL, tr->bufR, frames, w);
                 }
             } else if (id && strcmp(id,"comp")==0)      wb_comp_inplace_wet(ins, tr->bufL, tr->bufR, frames, w);
             else if (id && strcmp(id,"reverb")==0)       wb_reverb_inplace_wet(ins, tr->bufL, tr->bufR, frames, w);
@@ -559,35 +527,28 @@ static void stage_effects(wb_engine *e, uint32_t frames) {
                 void *vinst = wb_vst3_slot_get((int)t, s);
                 if (e->vst3_quarantine[(int)t][s]) break;  /* G34: bypassed */
                 if (vinst && vname && *vname) {
-                    wb_sample dryL[WB_MAX_BLOCK], dryR[WB_MAX_BLOCK];
-                    /* G34: keep the dry signal regardless of wet — quarantine
-                     * needs it to restore audio on a fault. */
-                    memcpy(dryL, tr->bufL, frames * sizeof(wb_sample));
-                    memcpy(dryR, tr->bufR, frames * sizeof(wb_sample));
-                    int rc = wb_vst3_process(vinst, tr->bufL, tr->bufR,
-                                             tr->bufL, tr->bufR, frames);
-                    /* G34: crash isolation — sanitize plugin output. A VST3
-                     * emitting NaN/Inf or failing to process is QUARANTINED
-                     * (bypassed for the rest of the session) instead of
-                     * poisoning the mix; the counter is user-visible. */
-                    int bad = (rc != 0);
-                    for (uint32_t i = 0; i < frames && !bad; i++) {
-                        float l = tr->bufL[i], r = tr->bufR[i];
-                        if (isnan(l) || isnan(r) || isinf(l) || isinf(r)) bad = 1;
-                    }
+                    /* G34: crash isolation — a VST3 emitting NaN/Inf or
+                     * failing to process is QUARANTINED (bypassed for the rest
+                     * of the session) instead of poisoning the mix; the
+                     * counter is user-visible.
+                     *
+                     * R177: this held a dry copy for the WHOLE track in a
+                     * WB_MAX_BLOCK stack array, unconditionally - it was the
+                     * one site with no `w < 1.0f` guard at all, so every
+                     * VST3 insert overflowed the stack on every render. The
+                     * chunked helper restores the dry signal per chunk on
+                     * fault, which needs the same bounded memory. */
+                    /* Chunked so the dry copy is bounded, and so a plugin that
+                     * faults on chunk 3 leaves chunks 4..N as DRY rather than
+                     * as whatever it managed to write before we noticed. */
+                    int bad = wb_vst3_process_quarantine(wb_vst3_process, vinst,
+                                                        tr->bufL, tr->bufR, frames);
                     if (bad) {
                         e->vst3_quarantine[(int)t][s] = 1;
                         e->vst3_faults++;
-                        memcpy(tr->bufL, dryL, frames * sizeof(wb_sample));
-                        memcpy(tr->bufR, dryR, frames * sizeof(wb_sample));
                         continue;
                     }
-                    if (w < 1.0f) {
-                        for (uint32_t i = 0; i < frames; i++) {
-                            tr->bufL[i] = dryL[i] * (1.0f - w) + tr->bufL[i] * w;
-                            tr->bufR[i] = dryR[i] * (1.0f - w) + tr->bufR[i] * w;
-                        }
-                    }
+                    if (w < 1.0f) { w = 1.0f; }   /* processed in place, already wet */
                 }
             }
         }

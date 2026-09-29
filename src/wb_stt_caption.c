@@ -24,22 +24,23 @@
 #include <math.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_edit.h"
 #include "wbus/wbus_captions.h"
 #include "wbus/wb_ui.h"
 
 /* ---- config (override via -D) */
 #ifndef WHISPER_CLI
-#define WHISPER_CLI  "/Users/waefrebeorn/whisper.cpp/build/bin/whisper-cli"
+#define WHISPER_CLI  wb_tool_path("whisper-cli")
 #endif
 #ifndef WHISPER_MODEL
-#define WHISPER_MODEL "/Users/waefrebeorn/whisper.cpp/models/ggml-tiny.en-q5_1.bin"
+#define WHISPER_MODEL wb_whisper_model("ggml-tiny.en-q5_1.bin")
 #endif
 #ifndef STT_TMP_DIR
 #define STT_TMP_DIR "/tmp/wb_stt"
 #endif
 #ifndef STT_FFMPEG
-#define STT_FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define STT_FFMPEG wb_tool_path("ffmpeg")
 #endif
 
 /* ---- internal state -------------------------------------------------- */

@@ -23,6 +23,7 @@
 
 #include <unistd.h>
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 
 /* ---- Command builder (same as wb_ffmpeg_filters.c) ---- */
 
@@ -60,17 +61,10 @@ static void cmd_free(wb_cmd *b) {
     b->len = b->cap = 0;
 }
 
+/* Was a byte-identical hand-rolled copy in three files, each probing one
+ * account's home directory. One shared resolver now (R167). */
 static const char *ffmpeg_path(void) {
-    static char path[512];
-    static int init = 0;
-    if (!init) {
-        if (access("/Users/waefrebeorn/.local/bin/ffmpeg", X_OK) == 0)
-            strcpy(path, "/Users/waefrebeorn/.local/bin/ffmpeg");
-        else
-            strcpy(path, "ffmpeg");
-        init = 1;
-    }
-    return path;
+    return wb_tool_path("ffmpeg");
 }
 
 static int run_ffmpeg(const char *cmd) {

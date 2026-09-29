@@ -16,7 +16,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-#define WB_IMPORT_FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#include "wbus/wbus_toolpath.h"
+
+#define WB_IMPORT_FFMPEG wb_tool_path("ffmpeg")
 
 static int ext_is(const char *path, const char *ext) {
     size_t pl = strlen(path), el = strlen(ext);

@@ -9,6 +9,7 @@
  */
 
 #include "wbus/wbus_video.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_captions.h"
 #include "wbus/wbus.h"
 #include "wb_internal.h"
@@ -32,7 +33,8 @@
  * silencedetect, select, concat demuxer). The homebrew static build under
  * ~/homebrew/bin/ffmpeg is a MINIMAL copy/encode-only build with NO filters,
  * so filter-based features (detect) and the concat demuxer require this one. */
-#define FFmpeg_BIN "/Users/waefrebeorn/.local/bin/ffmpeg"
+/* FFmpeg_BIN now resolves at runtime via wbus_toolpath.h (R167); this
+   * per-module copy used to bake in one account's home directory. */
 #endif
 #ifndef PROXY_SCALE_W
 #define PROXY_SCALE_W 854
@@ -534,8 +536,8 @@ int wb_video_generate_captions(wb_session *s, int video_track,
     if (!clip || !clip->video) return -1;
 
     return wb_video_captions_generate(clip->video->source_path, srt_out_path,
-                                      "/Users/waefrebeorn/whisper.cpp/build/bin/whisper-cli",
-                                      "/Users/waefrebeorn/whisper.cpp/models/ggml-tiny.en-q5_1.bin");
+                                      wb_tool_path("whisper-cli"),
+                                      wb_whisper_model("ggml-tiny.en-q5_1.bin"));
 }
 
 /* ---- lossless trim + auto-cut (R016 S4) ------------------------------ */

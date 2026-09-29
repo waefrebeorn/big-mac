@@ -23,16 +23,21 @@ extern "C" {
  * the right order; here we just need the opaque pointer. */
 typedef struct wb_session wb_session;
 #include <SDL.h>
+#include "wbus/wbus_toolpath.h"
 
 /* ---- canonical FFmpeg binary -----------------------------------------
- * The full-featured tessus build (has libavfilter: blackdetect,
- * silencedetect, select/scene, concat demuxer, subtitles). The homebrew
- * static build under ~/homebrew/bin/ffmpeg is a MINIMAL copy/encode-only
- * build with NO filters, so every filter-based feature (lossless trim,
- * segment detect, caption burn) must use this one. */
-#ifndef FFmpeg_BIN
-#define FFmpeg_BIN "/Users/waefrebeorn/.local/bin/ffmpeg"
-#endif
+ * Resolved at RUNTIME by wb_tool_path("ffmpeg") — see wbus_toolpath.h. This
+ * used to be a baked "/Users/<name>/.local/bin/ffmpeg" literal in a public
+ * header, so every consumer inherited a path that is dead on any other
+ * account, and five modules each carried their own copy that could drift.
+ *
+ * The resolver prefers the full-featured build (libavfilter: blackdetect,
+ * silencedetect, select/scene, concat demuxer, subtitles) over homebrew's
+ * minimal copy/encode-only build, which has NO filters — so filter-based
+ * features (lossless trim, segment detect, caption burn) still resolve to a
+ * binary that can run them. Override with $WB_FFMPEG when a different
+ * full-featured build is wanted. */
+#define FFmpeg_BIN wb_tool_path("ffmpeg")
 
 /* Default proxy/preview dimensions for video decoding nodes. */
 #ifndef PROXY_SCALE_W

@@ -1,6 +1,7 @@
 /* wb_delivery.c — delivery presets: loudnorm + chapters (R064). */
 
 #include "wbus/wbus_delivery.h"
+#include "wbus/wbus_toolpath.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -50,7 +51,7 @@ int wb_delivery_export_stems(wb_session *s, const char *dir) {
 
 
 #ifndef WB_DELIVERY_FFMPEG
-#define WB_DELIVERY_FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define WB_DELIVERY_FFMPEG wb_tool_path("ffmpeg")
 #endif
 
 int wb_delivery_measure_loudness(const char *wav_path,
@@ -191,9 +192,9 @@ int wb_delivery_normalize_mp4(const char *mp4, const char *out_path,
     /* pass 1: measure */
     char cmd[1024];
     snprintf(cmd, sizeof cmd,
-        "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel info -i '%s' "
+        "%s -y -loglevel info -i '%s' "
         "-af loudnorm=I=%.1f:TP=-1.5:LRA=11.0:print_format=json "
-        "-f null /dev/null 2>&1", mp4, target_lufs);
+        "-f null /dev/null 2>&1", WB_DELIVERY_FFMPEG, mp4, target_lufs);
     FILE *pp = popen(cmd, "r");
     if (!pp) return -1;
     char buf[16384]; size_t n = 0;
@@ -212,10 +213,10 @@ int wb_delivery_normalize_mp4(const char *mp4, const char *out_path,
     }
     /* pass 2: linear normalize with measured values */
     snprintf(cmd, sizeof cmd,
-        "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error -i '%s' "
+        "%s -y -loglevel error -i '%s' "
         "-af loudnorm=linear=true:I=%.1f:TP=-1.5:LRA=11.0:"
         "measured_I=%.2f:measured_TP=%.2f:measured_LRA=%.2f:"
         "measured_thresh=%.2f -c:v copy '%s'",
-        mp4, target_lufs, ii, tp, lra, th, out_path);
+        WB_DELIVERY_FFMPEG, mp4, target_lufs, ii, tp, lra, th, out_path);
     return system(cmd) == 0 ? 0 : -1;
 }

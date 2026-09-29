@@ -330,3 +330,34 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Next: the PITFALL 26 class is counted, not closed — 86 hardcoded
   `"/Users/"` paths, the same ffmpeg literal re-declared in 5 modules and in a
   public header. One shared `wb_tool_path()` resolver, then delete all 86.
+
+## R168 — close the PITFALL 26 class in product code: one runtime path resolver
+- `docs/R168-toolpath-resolver.md` — R167 named the class with a count; this
+  closes it. 86 hardcoded `"/Users/..."` paths across 27 files, with the same
+  ffmpeg literal re-declared in five modules AND in a public header, plus two
+  byte-identical hand-rolled resolvers — the drift already having happened.
+- `wb_tool_path()` + the user-dir accessors resolve at runtime:
+  `$WB_<TOOL>` -> `$TOOL` -> `$HOME`-relative -> system paths -> PATH. Public
+  header's `FFmpeg_BIN` is now a call, not a literal. **src/ + include/ contain
+  zero baked account paths** (one grep hit remains: a comment describing R164).
+- Two deliberate non-goals: a model file is data, not a tool, so
+  `wb_whisper_model()` returns "" rather than guessing (a wrong guess
+  transcribes garbage); homebrew's filterless ffmpeg stays a last resort, not a
+  peer, with the reason recorded at the site.
+- Three bugs found building it: a format/argument mismatch I introduced that
+  segfaulted test_compositor (invisible to -Wall, found by running the gate, and
+  then by a -Wformat=2 audit that found the second instance); shared-static
+  aliasing in my own resolver, where wb_media_dir() returned the VST3 path
+  because all five accessors shared one buffer; and a pre-existing broken guard
+  in wb_captions.c where a comment swallowed the following #ifndef.
+- `test_toolpath` is mutation-verified (baked paths -> 1 failure, 2 leaks). The
+  first version failed on CORRECT code because fork() copied the parent's
+  populated cache, so the child reported the parent's answers; children now
+  exec, and results travel over a pipe fd because make interleaves stdout.
+- Convergent truth: **a negative test that shares process state with the parent
+  measures the parent.** The leak count has to come from a process that never
+  saw the parent's environment.
+- Suite: build 0 errors, 1359 checks / 0 failures across 15 gates.
+- Next: tools/ still holds 84 across 24 files, in two halves — tool paths
+  (mechanical) and hardcoded sample FILENAMES inside asset roots, where the
+  real fix is a manifest or a directory scan rather than a path resolver.

@@ -2,6 +2,7 @@
  * Pure C11. Recursive pull with identity skip + edge cache (LRU). */
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_toolpath.h"
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -2151,29 +2152,30 @@ int wb_compositor_export_mp4_audio(wb_node *trans, const char *mp4_path,
         if (wr != 0) return -1;
     }
     char cmd[1536];
+    const char *ff = wb_tool_path("ffmpeg");
     if (wav_path) {
         snprintf(cmd, sizeof cmd,
-            "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+            "%s -y -loglevel error "
             "-f image2 -framerate %d -i '%s/f_%%05d.ppm' "
             "-i '%s' -c:a aac -b:a 192k -shortest "
             "-map 0:v:0 -map 1:a:0 "
             "-c:v libx264 -pix_fmt yuv420p -movflags +faststart '%s'",
-            fps, dir, wav_path, mp4_path);
+            ff, fps, dir, wav_path, mp4_path);
     } else {
         snprintf(cmd, sizeof cmd,
-            "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+            "%s -y -loglevel error "
             "-f image2 -framerate %d -i '%s/f_%%05d.ppm' "
             "-c:v libx264 -pix_fmt yuv420p -movflags +faststart '%s'",
-            fps, dir, mp4_path);
+            ff, fps, dir, mp4_path);
     }
     int rc = system(cmd);
     /* R074 fix: poster thumbnail next to the video */
     if (rc == 0) {
         char pcmd[1280];
         snprintf(pcmd, sizeof pcmd,
-            "/Users/waefrebeorn/.local/bin/ffmpeg -y -loglevel error "
+            "%s -y -loglevel error "
             "-ss %.2f -i '%s' -frames:v 1 '%s.png'",
-            dur * 0.5, mp4_path, mp4_path);   /* R074: mid-frame poster */
+            ff, dur * 0.5, mp4_path, mp4_path);   /* R074: mid-frame poster */
         system(pcmd);
     }
     /* clean temp frames */

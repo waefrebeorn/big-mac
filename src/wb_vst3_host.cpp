@@ -26,6 +26,7 @@
 extern "C" {
 #include "wbus.h"
 #include "wbus_vst3.h"
+#include "wbus/wbus_toolpath.h"
 }
 
 // ---- VST3 SDK headers (vendored) ---------------------------------------
@@ -144,7 +145,7 @@ static void* createByName(const char *name) {
     if (!name || !*name) return nullptr;
     if (g_modules.empty()) {
         scanDir("/Library/Audio/Plug-Ins/VST3");
-        scanDir("/Users/waefrebeorn/Library/Audio/Plug-Ins/VST3");
+        scanDir(wb_vst3_user_dir());
         scanDir("./vst3_plugins");
     }
 
@@ -198,7 +199,7 @@ static void* createByName(const char *name) {
 extern "C" int   wb_vst3_scan(const char *dirPath) {
     if (!dirPath || !*dirPath) {
         scanDir("/Library/Audio/Plug-Ins/VST3");
-        scanDir("/Users/waefrebeorn/Library/Audio/Plug-Ins/VST3");
+        scanDir(wb_vst3_user_dir());
         scanDir("./vst3_plugins");
     } else {
         scanDir(dirPath);

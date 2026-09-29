@@ -13,6 +13,7 @@
  */
 
 #include "wbus/wbus_cgiexport.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_clip_edit.h"
 #include "wbus/wbus_delivery.h"
 #include "wbus/wbus_perfclip.h"
@@ -23,7 +24,7 @@
 #include <unistd.h>
 
 #ifndef WB_CGI_FFMPEG
-#define WB_CGI_FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define WB_CGI_FFMPEG wb_tool_path("ffmpeg")
 #endif
 
 int wb_cgi_render_seq(wb_anim *a, double t0, double dur, double fps,

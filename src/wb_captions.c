@@ -11,6 +11,7 @@
  */
 
 #include "wbus/wbus_captions.h"
+#include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_transcript.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,11 +20,14 @@
 #include <errno.h>
 #include <sys/wait.h>
 
-/* ---- config (override via -D) */#ifndef WHISPER_CLI
-#define WHISPER_CLI  "/Users/waefrebeorn/whisper.cpp/build/bin/whisper-cli"
+/* ---- config (override via -D) */
+/* NOTE: the config header on this line once had a trailing comment that
+ * swallowed the following #ifndef, so the override guard never applied. */
+#ifndef WHISPER_CLI
+#define WHISPER_CLI  wb_tool_path("whisper-cli")
 #endif
 #ifndef WHISPER_MODEL
-#define WHISPER_MODEL "/Users/waefrebeorn/whisper.cpp/models/ggml-tiny.en-q5_1.bin"
+#define WHISPER_MODEL wb_whisper_model("ggml-tiny.en-q5_1.bin")
 #endif
 #ifndef CAPTIONS_TMP_DIR
 #define CAPTIONS_TMP_DIR "/tmp/wb_captions"
@@ -31,7 +35,7 @@
 /* Full-featured tessus FFmpeg (libavfilter: subtitles burn, etc.). The
  * homebrew minimal build lacks the filters caption burn/extract need. */
 #ifndef FFmpeg_BIN
-#define FFmpeg_BIN "/Users/waefrebeorn/.local/bin/ffmpeg"
+#define FFmpeg_BIN wb_tool_path("ffmpeg")
 #endif
 
 /* ---- internal state ---------------------------------------------------- */

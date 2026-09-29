@@ -24,7 +24,8 @@
 #include "wbus/wbus.h"     /* wb_export_prog_fn */
 #include "wb_internal.h"   /* wb_wav_read/write_pcm16 (internal) */
 #include <unistd.h>
-#define WB_AGENT_FFMPEG "/Users/waefrebeorn/.local/bin/ffmpeg"
+#include "wbus/wbus_toolpath.h"
+#define WB_AGENT_FFMPEG wb_tool_path("ffmpeg")
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>

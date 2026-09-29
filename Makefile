@@ -207,6 +207,13 @@ build/wb_test_ytpmv_beatmap: build/tools/test_ytpmv_beatmap.o $(CORE_OBJS)
 test_ytpmv_beatmap: build/wb_test_ytpmv_beatmap
 	./build/wb_test_ytpmv_beatmap
 
+# R175: the tempo callers actually receive. Self-provisioning click grooves.
+build/wb_test_ytpmv_tempo: build/tools/test_ytpmv_tempo.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+test_ytpmv_tempo: build/wb_test_ytpmv_tempo
+	./build/wb_test_ytpmv_tempo
+
 # R171 layer probe: decode one frame straight from the decoder, as the
 # reference the compositor layers are compared against.
 build/wb_probe_l1: build/tools/probe_l1.o $(CORE_OBJS)

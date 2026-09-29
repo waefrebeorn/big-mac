@@ -545,3 +545,18 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - 4 of 5 mutants caught; the survivor (an unfalsifiable second gate) was DELETED rather
   than left as decoration.
 - Real kit verified: 16 beats in 8 s at 120 BPM, phase 0.187, on the kick grid.
+
+## R175 — the tempo callers actually receive
+- `docs/R175-tempo-callers.md`
+- `wb_ytpmv_detect_beats` computed `60 / mean(all inter-onset intervals)`, so a hi-hat 20 ms
+  from a kick dragged the tempo between eighth-notes: 73 "beats" and 202.2 bpm for a real
+  120 BPM drum loop. Now 16 beats, 120.2 bpm, jitter 0.0000 s. `wb_ytpmv_analyze` sets
+  `plan->bpm` from this, so the whole sync engine was quantizing to a phantom tempo.
+- `mk_ytpmv --auto-bpm` was in `--help` and did nothing: it ran one of two ffmpeg commands
+  into a file it never read and never assigned `bpm`. Now detects (120.2 on the drum loop),
+  and on noise reports `no usable tempo (WEAK); keeping 120` rather than guessing.
+- Gate: `test_ytpmv_tempo` (14 checks), self-provisioning kick+hat grooves at 120/100 BPM.
+  Two mutants caught.
+- Cost of the cycle: the gate's own fixture cast samples to short BEFORE scaling, so an
+  exponential decay truncated to 0 and the WAV was 8 seconds of silence. A silent fixture is
+  indistinguishable from a broken fix.

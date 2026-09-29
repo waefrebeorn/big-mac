@@ -24,6 +24,7 @@
 
 /* Include compositor header for phoneme types from wb_ytpmv.c */
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_ytpmv_beatmap.h"
 
 /* Types (wb_beat_map, wb_audio_keys, wb_viseme, wb_lip_frame, wb_ytpmv_plan)
  * are defined in wbus/wbus_compositor.h — included above. */
@@ -92,22 +93,58 @@ int wb_ytpmv_detect_beats(const float *audio, int n_frames, int n_channels,
         }
     }
 
-    /* Estimate BPM from beat intervals */
-    if (out->n_beats >= 2) {
-        float total_interval = 0;
-        int n_intervals = 0;
-        for (int i = 1; i < out->n_beats; i++) {
-            float interval = out->beat_times[i] - out->beat_times[i-1];
-            if (interval > 0.2f && interval < 2.0f) { /* 30-300 BPM range */
-                total_interval += interval;
-                n_intervals++;
+    free(energy);
+
+    /* R174: the onsets above are ONSETS, not beats. Every hi-hat registers,
+     * and so does the kick that lands on the same instant, so this loop filled
+     * beat_times with 9 events per second and reported the MEAN interval as
+     * the tempo. Measured on a 120 BPM drum loop: 73 "beats" in 8 s (16 are
+     * correct) and 202.2 bpm. A caller that took plan->bpm from here - which
+     * wb_ytpmv_analyze does - inherited a tempo nobody wrote.
+     *
+     * The tempo and the beat TIMES now come from the verified grid, which
+     * derives the period from a comb-filtered estimate and then searches for
+     * the phase. The onsets are still computed above, because they are this
+     * function's own threshold-based API and other callers may want them; they
+     * are simply no longer allowed to define the tempo.
+     *
+     * When the grid refuses (no usable pulse), bpm is left at 0.0 and the
+     * onset-derived times are kept. A caller asking for beats on material
+     * with no beat structure gets an honest "no tempo" rather than a confident
+     * wrong number, and can still use the onsets it asked for. */
+    {
+        /* downmix to mono for the grid: it takes one channel stream */
+        int mono_n = 0;
+        float *mono = NULL;
+        if (n_channels == 1) {
+            mono = NULL;   /* use `audio` directly below */
+        } else {
+            mono_n = n_frames;
+            mono = (float *)malloc((size_t)mono_n * sizeof(float));
+            if (mono) {
+                for (int i = 0; i < n_frames; i++) {
+                    float acc = 0.0f;
+                    for (int c = 0; c < n_channels; c++)
+                        acc += audio[(size_t)i * n_channels + c];
+                    mono[i] = acc / (float)n_channels;
+                }
             }
         }
-        if (n_intervals > 0)
-            out->bpm = 60.0f / (total_interval / n_intervals);
+        const float *src = mono ? mono : audio;
+        if (src) {
+            wb_ytpmv_beatgrid g;
+            if (wb_ytpmv_beatgrid_build(src, n_frames, (int)sample_rate, NULL, &g) == 0
+                && g.usable && g.n > 0) {
+                out->bpm = g.bpm;
+                int n = g.n < out->capacity ? g.n : out->capacity;
+                for (int i = 0; i < n; i++) out->beat_times[i] = g.times[i];
+                out->n_beats = n;
+            }
+            /* not usable: leave bpm at 0.0 and keep the onsets above */
+            wb_ytpmv_beatgrid_free(&g);
+        }
+        free(mono);
     }
-
-    free(energy);
     return out->n_beats;
 }
 

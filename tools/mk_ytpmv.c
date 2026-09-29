@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "wbus/wbus_compositor.h"
+#include "wbus/wbus_ytpmv_beatmap.h"
 
 /* WAV reading helper */
 static float* read_wav(const char *path, int *out_frames, int *out_channels, int *out_rate) {
@@ -183,23 +184,55 @@ int main(int argc, char **argv) {
     
     fprintf(stderr, "[mk_ytpmv] Audio: %d frames, %d channels, %d Hz\n", n_frames, channels, sample_rate);
     
-    /* Auto-detect BPM if requested */
+    /* Auto-detect BPM if requested.
+     *
+     * R174: this block used to be a no-op wearing the costume of an
+     * implementation. It formatted two ffmpeg commands, ran ONE of them into
+     * a temp file it never read, never executed the second, and never assigned
+     * `bpm` - while printing "Auto-BPM: using beat detection (fallback to
+     * 120)". The flag is advertised in --help. So --auto-bpm silently meant
+     * --bpm 120 for every run that asked for detection.
+     *
+     * The audio is already in memory as floats (read_wav above), so detection
+     * needs no subprocess at all: the verified grid gives a tempo AND can
+     * refuse. A refusal is reported and the caller's value is kept, because a
+     * guessed tempo must not overwrite one the user chose deliberately. */
     if (auto_bpm) {
-        /* Use existing wb_tempo_detect — needs wb_sample wrapper */
-        /* For now, use beat sync onset detection via ffmpeg */
-        char bpm_cmd[512];
-        snprintf(bpm_cmd, sizeof(bpm_cmd),
-            "ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \"%s\" > /tmp/wb_duration.txt 2>/dev/null",
-            audio_path);
-        system(bpm_cmd);
-        
-        /* Simple BPM estimation via ffmpeg silencedetect + tempo */
-        snprintf(bpm_cmd, sizeof(bpm_cmd),
-            "ffmpeg -v error -i \"%s\" -af volumedetect -f null /dev/null 2>&1 | grep -o 'mean_volume: [^ ]*' | head -1",
-            audio_path);
-        
-        /* Fallback: use beat_sync if available, otherwise keep default */
-        fprintf(stderr, "[mk_ytpmv] Auto-BPM: using beat detection (fallback to %.0f)\n", bpm);
+        float detected = 0.0f;
+        const char *why = "refused";
+        float *mono = audio;
+        float *owned = NULL;
+        if (channels > 1) {
+            owned = (float *)malloc((size_t)n_frames * sizeof(float));
+            if (owned) {
+                for (int i2 = 0; i2 < n_frames; i2++) {
+                    float acc = 0.0f;
+                    for (int c = 0; c < channels; c++)
+                        acc += audio[(size_t)i2 * channels + c];
+                    owned[i2] = acc / (float)channels;
+                }
+                mono = owned;
+            } else {
+                why = "out of memory";
+            }
+        }
+        if (mono && channels == 1) {
+            wb_ytpmv_beatgrid g;
+            if (wb_ytpmv_beatgrid_build(mono, n_frames, sample_rate, NULL, &g) == 0) {
+                if (g.usable && g.bpm > 0.0f) detected = g.bpm;
+                else why = wb_ytpmv_beatgrid_verdict_name(g.verdict);
+            } else {
+                why = "analysis failed";
+            }
+            wb_ytpmv_beatgrid_free(&g);
+        }
+        free(owned);
+        if (detected > 0.0f) {
+            fprintf(stderr, "[mk_ytpmv] Auto-BPM: detected %.1f (was %.0f)\n", detected, bpm);
+            bpm = detected;
+        } else {
+            fprintf(stderr, "[mk_ytpmv] Auto-BPM: no usable tempo (%s); keeping %.0f\n", why, bpm);
+        }
     }
     
     /* Analyze: detect phonemes + pitches */

@@ -717,3 +717,30 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Mutation 4/4, GATE IS LOAD-BEARING. M1 inserts the R183 orphan verbatim at its real line in
   a copy of the real Makefile - not a toy fixture. Harness kept at tests/mut/.
 - 27 gates, 756 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.
+
+## R185 - the workaround, and the instrument that obsoletes it
+- `docs/R185-fork-obsolete.md`
+- Settles R184's last open item by measurement. R177 built test_wet_blend around fork()
+  because a stack overflow kills the process and a dead gate reports nothing. R181 then
+  built the instrument for exactly that class. Question: is the fork still load-bearing?
+- Both gates, all four R177 mutants:
+  - M1/M2 forked, no ASan       : caught (12 failures)
+  - M1/M2 fork-free, NO ASan    : DIED rc=-6, no report - exactly R177's failure mode
+  - M1/M2 fork-free, UNDER ASAN : ERROR: AddressSanitizer stack-buffer-overflow,
+                                   WRITE of size 1764000, wbus_wet_blend.c:45
+  - M3/M4 caught in all three configurations
+- Under ASan the fork-free gate catches all four and NAMES THE LINE, before the process dies.
+- The fork STAYS in test_wet_blend: the default suite is not sanitized (293 objects, ~4 min),
+  and the fork is the right call for an uninstrumented build. What changed is that a
+  fork-free path now exists beside it, and the claim is backed by four measured mutants.
+- A FALSE POSITIVE IN MY OWN HARNESS: the first mutation script classified runs with
+  re.search(r"AddressSanitizer|buffer-overflow|SEGV|stack-overflow") - and the gate's own
+  banner is "=== wet-blend stack-overflow gate (R177) ===". It reported asan=True on a build
+  containing no sanitizer, at baseline, on correct code, and nearly produced a wrong verdict.
+  Only visible because the harness was run on CLEAN source first. Now matches
+  ERROR:/SUMMARY: AddressSanitizer only.
+- R184's gate CAUGHT MY OWN R185 EDIT on the first full-suite run: a missing backslash in the
+  .PHONY continuation made test_makefile_rules an orphan recipe at L203. Fixed.
+- New: test_wet_blend_nofork (17/0), test_wet_blend_nofork_asan. Harness at
+  tests/mut/mut_wet_blend_nofork.py.
+- 28 gates, 770 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.

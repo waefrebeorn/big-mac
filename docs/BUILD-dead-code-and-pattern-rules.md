@@ -328,3 +328,37 @@ Two rules:
 
 `git show HEAD:Makefile` had the same orphan, so this predates R183. It is
 removed. The R154 comment remains; the rule it belonged to was already gone.
+
+## A workaround outlives the thing it worked around (R185)
+
+R177 built `test_wet_blend` around `fork()` because a stack overflow on this
+platform takes the whole process down with SIGILL, and a gate that dies reports
+nothing. R181 then built `make SAN=address`, which reports the overrun BEFORE
+it happens and names the line.
+
+Measured, both gates, all four R177 mutants:
+
+| mutant | forked, no ASan | fork-free, no ASan | fork-free, ASan |
+|---|---|---|---|
+| M1 no chunk cap | caught (12 fail) | **DIED rc=-6** | **ASan stack-buffer-overflow, wbus_wet_blend.c:45** |
+| M2 chunk too big | caught (12 fail) | **DIED rc=-6** | **ASan stack-buffer-overflow** |
+| M3 no dry copy | caught (14 fail) | caught (14 fail) | caught (14 fail) |
+| M4 wrong blend order | caught (5 fail) | caught (5 fail) | caught (5 fail) |
+
+The fork-free gate WITHOUT ASan still dies on M1/M2 - exactly the failure mode
+R177 documented. Under ASan it catches all four and names the line, with no
+fork. The fork was a workaround for a missing instrument, and the instrument
+now exists.
+
+The fork is KEPT in `test_wet_blend` because that gate must run in the default
+suite, and the default suite is not sanitized (293 objects, ~4 min). The
+fork-free gate is `test_wet_blend_nofork`, with `test_wet_blend_nofork_asan`
+for the instrumented build. A workaround is not wrong for outliving its cause;
+it is wrong to stop looking for the cause.
+
+Two traps hit while wiring the ASan target, both the R183 trap again:
+- passing `$(BUILD)/...` from the parent hands the sub-make a goal for the
+  WRONG tree, because the parent expands BUILD to `build` and the sub-make
+  sets it to /tmp/wbasan;
+- a target named `build/asan-X` does not become `$(BUILD)/asan-X`, so make
+  reports it "up to date" without ever building it.

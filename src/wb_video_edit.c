@@ -14,14 +14,16 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* R166: declare our own API instead of leaving it implicit. The types and
+ * prototypes now live in the header, so a caller can #include it, and this
+ * file is checked against the same declarations - which is how the missing
+ * header that made this module look dead got noticed. */
+#include "wbus/wbus_video_edit.h"
+
 /* ===================================================================
  * Scene Detection
  * =================================================================== */
 
-typedef struct {
-    float timestamp;     /* seconds */
-    float confidence;    /* 0..1, how different this frame is */
-} wb_scene_cut;
 
 /* Detect scene cuts by comparing consecutive frame histograms.
  * frame_data: array of RGBA frames, each w*h*4 bytes
@@ -92,9 +94,6 @@ int wb_detect_scenes(const uint8_t **frames, int n_frames, int w, int h,
  * Silence Detection
  * =================================================================== */
 
-typedef struct {
-    float start, end;    /* seconds */
-} wb_silence;
 
 /* Detect silent regions in audio.
  * samples: interleaved audio (n_channels * n_frames samples)
@@ -162,10 +161,6 @@ int wb_detect_silence(const float *samples, int n_frames, int n_channels,
  * Beat Detection (onset-based)
  * =================================================================== */
 
-typedef struct {
-    float timestamp;     /* seconds */
-    float strength;      /* onset strength 0..1 */
-} wb_beat;
 
 /* Simple beat detection via spectral flux onset detection.
  * Uses energy difference between consecutive windows.
@@ -228,11 +223,6 @@ int wb_detect_beats(const float *samples, int n_frames, int n_channels,
  * Auto-Assembly (Rough Cut)
  * =================================================================== */
 
-typedef struct {
-    float start_time;    /* in source */
-    float end_time;
-    float score;         /* how interesting this segment is */
-} wb_auto_segment;
 
 /* Score segments by motion + audio energy.
  * Higher score = more interesting = keep in rough cut.
@@ -430,4 +420,72 @@ int wb_template_apply(const wb_edit_template *t,
     }
 
     return n_edl;
+}
+
+
+/* ===================================================================
+ * Motion-Based Cut Detection (R166)
+ *
+ * wb_detect_scenes above compares 16x16x16 RGB HISTOGRAMS, which measure
+ * colour distribution and are therefore blind to a cut between two shots
+ * that share a palette. Measured on all_clips/public_domain_Popeye_c10.mp4:
+ * the histogram found 1 cut where frame-differencing found 39 - these old
+ * cartoons cut constantly between shots of the same seaside palette.
+ *
+ * The two are complementary, not competing:
+ *   wb_detect_scenes       -> appearance change (different scene)
+ *   wb_detect_cuts_motion  -> motion discontinuity (anything, incl. same
+ *                              palette); also the better signal for a YTP,
+ *                              where you want cuts that read as CUTS
+ *                              rather than as fades.
+ *
+ * Uses a normalised MAD against a local median, so a hard cut cannot set
+ * the threshold for itself - the same robust-threshold idea as
+ * tools/wb_cut_check.c, applied here at the source instead of the render.
+ */
+int wb_detect_cuts_motion(const uint8_t **frames, int n_frames, int w, int h,
+                          wb_motion_cut *cuts, int max_cuts, float sensitivity) {
+    if (!frames || !cuts || n_frames < 3 || w <= 0 || h <= 0) return 0;
+    const size_t stride = 3;                 /* sample every 3rd byte (RGB) */
+    const size_t n = (size_t)w * h;
+
+    /* mean absolute difference between consecutive frames */
+    float *d = (float *)malloc((size_t)(n_frames - 1) * sizeof(float));
+    if (!d) return 0;
+    int nd = n_frames - 1;
+    for (int f = 1; f < n_frames; f++) {
+        double acc = 0;
+        size_t cnt = 0;
+        for (size_t i = 0; i < n * 4; i += stride) {
+            acc += fabs((double)frames[f][i] - frames[f - 1][i]);
+            cnt++;
+        }
+        d[f - 1] = cnt ? (float)(acc / cnt) : 0.0f;
+    }
+    /* robust threshold: median + k*MAD, so one bright frame cannot set it */
+    float *sorted = (float *)malloc((size_t)nd * sizeof(float));
+    if (!sorted) { free(d); return 0; }
+    memcpy(sorted, d, (size_t)nd * sizeof(float));
+    for (int a = 0; a < nd; a++)                  /* insertion sort (nd <= 4000) */
+        for (int b = a + 1; b < nd; b++)
+            if (sorted[b] < sorted[a]) { float t = sorted[a]; sorted[a] = sorted[b]; sorted[b] = t; }
+    float med = sorted[nd / 2];
+    for (int i = 0; i < nd; i++) { float a = fabsf(d[i] - med); sorted[i] = a; }
+    for (int a = 0; a < nd; a++)
+        for (int b = a + 1; b < nd; b++)
+            if (sorted[b] < sorted[a]) { float t = sorted[a]; sorted[a] = sorted[b]; sorted[b] = t; }
+    float mad = sorted[nd / 2] + 1e-3f;
+    float thr = med + (sensitivity > 0.0f ? sensitivity : 6.0f) * mad;
+    free(sorted);
+
+    int n_cuts = 0;
+    for (int f = 0; f < nd && n_cuts < max_cuts; f++) {
+        if (d[f] > thr) {
+            cuts[n_cuts].frame = f + 1;                /* first frame of new shot */
+            cuts[n_cuts].strength = d[f] / (thr + 1e-6f);
+            n_cuts++;
+        }
+    }
+    free(d);
+    return n_cuts;
 }

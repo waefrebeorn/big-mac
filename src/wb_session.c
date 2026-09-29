@@ -1334,11 +1334,21 @@ static int relink_one(wb_session *s, int idx) {
     if (!e->offline || !e->path[0]) return 0;
     const char *base = bin_basename(e->path);
     const char *home = getenv("HOME");
+    /* R164: these were hardcoded as /Users/waefrebeorn/{Movies,Desktop,
+     * Documents}. On any other account the relink searched three directories
+     * that do not exist, so a moved file could never be found - the feature
+     * was silently broken outside one machine. Build them from $HOME. */
+    char movies[1024], desktop[1024], documents[1024];
+    if (home) {
+        snprintf(movies,    sizeof movies,    "%s/Movies",    home);
+        snprintf(desktop,   sizeof desktop,   "%s/Desktop",   home);
+        snprintf(documents, sizeof documents, "%s/Documents", home);
+    }
     const char *candidates[] = {
         home,                         /* the original file's directory is */
-        home ? "/Users/waefrebeorn/Movies" : NULL,
-        home ? "/Users/waefrebeorn/Desktop" : NULL,
-        home ? "/Users/waefrebeorn/Documents" : NULL,
+        home ? movies    : NULL,
+        home ? desktop   : NULL,
+        home ? documents : NULL,
     };
     /* first: the directory the entry originally came from */
     char orig_dir[1024];

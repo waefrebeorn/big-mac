@@ -230,6 +230,14 @@ build/wb_test_wet_blend: build/tools/test_wet_blend.o $(CORE_OBJS)
 test_wet_blend: build/wb_test_wet_blend
 	./build/wb_test_wet_blend
 
+# R178: the seam between an analysis and the renderer that consumes it.
+# Self-provisioning - builds its own click track.
+build/wb_test_ytpmv_emit: build/tools/test_ytpmv_emit.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+test_ytpmv_emit: build/wb_test_ytpmv_emit
+	./build/wb_test_ytpmv_emit
+
 # R171 layer probe: decode one frame straight from the decoder, as the
 # reference the compositor layers are compared against.
 build/wb_probe_l1: build/tools/probe_l1.o $(CORE_OBJS)

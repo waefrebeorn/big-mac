@@ -592,3 +592,16 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   child. A small-stack thread does not work here: an overflow kills the whole process.
 - 4 of 4 mutants caught - M1/M2 by 10 killed children each, M3/M4 by wrong results.
 - `wb_selftest` is now stable: 3 consecutive byte-identical 825-check runs, zero non-finite.
+
+## R178 - one analysis, one renderer
+- `docs/R178-emit-events-join.md`
+- `mk_ytpmv` analysed phonemes, quantised them, printed them to stderr, and threw them
+  away, cutting video with its own ffmpeg-concat path. The renderer that does the pixel
+  format correctly (R171) and the audio correctly (R173) was never involved.
+- `mk_ytpmv --emit-events PATH` now writes the analysis as an event CSV the R173 renderer
+  reads, with cuts from the R176 scheduler (so no overlaps) and each syllable's pitch.
+  `--series NAME` picks the character. The header records whether the grid was VERIFIED.
+- Verified on the acquired kit: 25 phonemes -> 11 cuts at 120.2 bpm, grid VALID -> renderer
+  11/11 placed, 0 missing -> h264+aac, 336 KB. First finished piece from a source WAV+MP4.
+- Gate: `test_ytpmv_emit` (18 checks) covering the SEAM only - the written file parses, has
+  no overlapping cuts, lands on verified beats, and says UNUSABLE when the grid was refused.

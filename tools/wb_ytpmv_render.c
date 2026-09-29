@@ -19,6 +19,7 @@
 #include "wbus/wbus_compositor.h"
 #include "wbus/wbus_toolpath.h"
 #include "wbus/wbus_samplelib.h"
+#include "wbus/wbus_ytpmv_audio.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979
@@ -35,6 +36,9 @@ typedef struct {
     int last_midi;   /* pitch of the clip chosen for this event, so the next
                       * event on the same character can ask for a different
                       * take at the note it needs (R170) */
+    int want_midi;   /* note the CSV asked for; 0 = any. Drives BOTH the video
+                      * clip choice and the audio sample (R173). */
+    float gain;      /* audio gain for this event; 0 -> 1.0 */
 } edit_event_t;
 
 enum {
@@ -48,6 +52,7 @@ static const char *fx_names[] = {
 };
 
 static edit_event_t events[MAX_EVENTS];
+static int no_audio = 0;   /* --no-audio: video only, for a quick look */
 static int n_events = 0;
 
 /* Load edit events from CSV */
@@ -58,9 +63,15 @@ static int load_events(const char *path) {
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\n")] = 0;
         if (line[0] == '#' || line[0] == '\0') continue;
-        char char_name[64], effect_name[64];
+        char char_name[64], effect_name[64], note_s[32], gain_s[32];
         float start, dur;
-        if (sscanf(line, "%f,%f,%[^,],%s", &start, &dur, char_name, effect_name) >= 3) {
+        note_s[0] = '\0'; gain_s[0] = '\0';
+        /* start,dur,character,effect[,note[,gain]] - the last two are optional
+         * so existing 4-column event files keep working unchanged. `note` is a
+         * MIDI number, which is what the sample library is indexed in. */
+        int nf = sscanf(line, "%f,%f,%[^,],%63[^,],%31[^,],%31s",
+                        &start, &dur, char_name, effect_name, note_s, gain_s);
+        if (nf >= 3) {
             int fx = FX_NORMAL;
             for (int i = 0; i < FX_COUNT; i++) {
                 if (strcmp(effect_name, fx_names[i]) == 0) { fx = i; break; }
@@ -69,7 +80,10 @@ static int load_events(const char *path) {
                 events[n_events].start_sec = start;
                 events[n_events].dur_sec = dur;
                 strncpy(events[n_events].name, char_name, 63);
+                events[n_events].name[63] = '\0';
                 events[n_events].effect = fx;
+                events[n_events].want_midi = note_s[0] ? atoi(note_s) : 0;
+                events[n_events].gain = gain_s[0] ? (float)atof(gain_s) : 1.0f;
                 n_events++;
             }
         }
@@ -85,6 +99,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "  --height N    Output height (default 480)\n");
         fprintf(stderr, "  --fps N       Framerate (default 30)\n");
         fprintf(stderr, "  --duration N  Duration in seconds\n");
+        fprintf(stderr, "  --no-audio    Skip the audio track (video only)\n");
+        fprintf(stderr, "\nEvent CSV: start,dur,character,effect[,note,gain]\n");
+        fprintf(stderr, "  note is a MIDI number (0 or absent = any pitch);\n");
+        fprintf(stderr, "  gain is linear, default 1.0. The last two are optional.\n");
         return 1;
     }
     
@@ -99,6 +117,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--height") == 0 && i+1 < argc) height = atoi(argv[++i]);
         else if (strcmp(argv[i], "--fps") == 0 && i+1 < argc) fps = atoi(argv[++i]);
         else if (strcmp(argv[i], "--duration") == 0 && i+1 < argc) duration = atof(argv[++i]);
+        else if (strcmp(argv[i], "--no-audio") == 0) no_audio = 1;
     }
     
     if (!events_path) { fprintf(stderr, "No events file\n"); return 1; }
@@ -164,7 +183,7 @@ int main(int argc, char **argv) {
          * take that sits at the note it needs. `nth` walks the character's
          * clips so consecutive events on one character do not all show the
          * same frame. */
-        int want_midi = (i > 0) ? events[i - 1].last_midi : 0;
+        int want_midi = ev->want_midi;
         int nth = (i > 0 && strcmp(events[i - 1].name, ev->name) == 0) ? 1 : 0;
         const wb_slib_entry *hit = wb_slib_find(WB_SLIB_VIDEO, ev->name, want_midi, nth);
         if (!hit && nth > 0) hit = wb_slib_find(WB_SLIB_VIDEO, ev->name, want_midi, 0);
@@ -210,12 +229,60 @@ int main(int argc, char **argv) {
         wb_composite_add(comp, prev_transition);
     }
     
+    /* Audio: build the track from the same events that drove the video, so one
+     * CSV describes the whole piece (R173). Without --no-audio the track is
+     * always built — a YTPMV with no sound is not a YTPMV. */
+    char wav_path[1024];
+    snprintf(wav_path, sizeof wav_path, "%s.wav", output);
+    int have_audio = 0;
+    if (!no_audio && n_events > 0) {
+        printf("\nBuilding audio track...\n");
+        int rate = 44100;
+        int frames = (int)(duration * rate) + rate / 2;   /* a little tail */
+        wb_yta_event *aev = (wb_yta_event *)calloc((size_t)n_events, sizeof *aev);
+        if (aev) {
+            for (int i = 0; i < n_events; i++) {
+                snprintf(aev[i].character, sizeof aev[i].character, "%s", events[i].name);
+                aev[i].start_sec = events[i].start_sec;
+                aev[i].dur_sec   = events[i].dur_sec;
+                aev[i].midi_note = events[i].want_midi;
+                aev[i].gain      = events[i].gain;
+            }
+            wb_yta_stats st;
+            int arc = wb_yta_build(wav_path, aev, n_events, rate, frames, &st);
+            free(aev);
+            if (arc == 0) {
+                have_audio = 1;
+                printf("  %d/%d placed, %d exact pitch, %d substituted, %d missing\n",
+                       st.placed, st.events, st.exact_pitch, st.substituted, st.missing);
+                printf("  %.2fs, peak %.3f rms %.4f, %d semitones of substitution\n",
+                       st.total_frames / (float)rate, st.peak, st.rms, st.shifted_semitones);
+            } else {
+                fprintf(stderr, "  audio build failed (%d); continuing video-only\n", arc);
+            }
+        }
+    }
+
     /* Render */
     printf("\nRendering...\n");
-    int ret = wb_compositor_export_graph(comp, fps, duration, output, width, height);
-    
+    int ret = -1;
+    int muxed = 0;   /* did the FINAL file actually carry audio? */
+    if (have_audio) {
+        ret = wb_compositor_export_graph_with_audio(comp, fps, duration,
+                                                    wav_path, output, width, height);
+        if (ret == 0) { muxed = 1; printf("  muxed with %s\n", wav_path); }
+        else fprintf(stderr, "  mux failed (code %d); retrying video-only\n", ret);
+    }
+    if (!muxed) {
+        ret = wb_compositor_export_graph(comp, fps, duration, output, width, height);
+    }
+
+    /* Report what the file IS, not what we intended. have_audio says we built
+     * a track; muxed says the delivered file carries one. They differ when the
+     * mux fails and we fall back — and "Done! x.mp4 (with audio)" over a
+     * silent file is exactly the kind of lie that costs an hour later. */
     if (ret == 0) {
-        printf("Done! %s\n", output);
+        printf("Done! %s%s\n", output, muxed ? " (with audio)" : " (video only)");
     } else {
         fprintf(stderr, "Export failed (code %d)\n", ret);
     }

@@ -517,3 +517,15 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   been called. One renderer that builds the video graph, builds the audio track
   and muxes them - small code over two proven subsystems, which makes it a good
   place to find out whether they actually compose.
+
+## R173 — the join: one CSV drives video and audio
+- `docs/R173-video-audio-join.md`
+- `wb_compositor_export_graph_with_audio` was implemented and never called. R173 wires it to
+  the R172 audio assembler so one event CSV drives both halves.
+- Event CSV gains two optional columns, `note` and `gain`; a 4-column CSV still renders.
+- `--no-audio` for a video-only pass.
+- Gate: `test_ytpmv_join` (16 checks) renders for real and probes the muxed file with
+  ffprobe — stream counts, non-silence after the mux, ftyp box.
+- Three mutants caught. Third format-string defect in the repo: a shell pipeline passed to
+  `snprintf` ate awk's `%.6f` as its own, printing the literal `0.000000` and reporting a
+  working mux as silent.

@@ -383,6 +383,35 @@ improvement, not done here.
 
 ---
 
+## Full suite
+
+**169 pass / 9 fail of 178 (900 s)** — the same nine gates that failed at R190,
+no regressions, +1 new gate:
+
+    test_anim2  test_autoreframe  test_dvd_author  test_export_mv  test_lottie
+    test_mv  test_sampler_inst  test_stem_split  test_youtube_upload
+
+**A scare that turned out to be my own bug, recorded because the method is the
+point.** After the run I read the R190 and R192 reports side by side, concluded
+that five gates had newly broken, and was one step from investigating five
+non-existent regressions. Both reports name all nine. The RESULT block is printed
+*before* the FAILING GATES block, and my parser sliced from "FAILING GATES" to
+"=== RESULT" — a range that runs backwards, so it returned empty and I read the
+emptiness as the runner under-reporting.
+
+`wb_suite.sh` was then run end to end to check the same thing empirically rather
+than by reading it: **183 passed, 9 failed**, with the `failed:` line naming all
+nine, self-consistently, and `SUITE_EXIT=1`. (183 rather than 178 because that
+runner also counts `wb_selftest` and a few helpers among its gates.) The nine are
+the same nine. **No fix was needed to either runner**; the annotation added to
+the /tmp copy is a comment only, and the tracked runner is unchanged.
+
+The lesson is the one R186 and R188 already paid for: when a result is
+surprising, the instrument is under suspicion before the product is. A "defect"
+found in a report is a claim about the reading until the reading is checked.
+
+---
+
 ## A note on the mutation harness itself
 
 The first version of `tests/mut/mut_unit_params.py` edited the working tree in

@@ -971,9 +971,12 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Full suite 169 pass / 9 fail of 178 (900s). The SAME 9 gates as R190:
   test_anim2, test_autoreframe, test_dvd_author, test_export_mv, test_lottie,
   test_mv, test_sampler_inst, test_stem_split, test_youtube_upload. No
-  regressions; +1 gate. (R190's own summary named only 4 of the 9, which briefly
-  made 5 pre-existing failures look new — the report under-reports, the suite
-  does not.)
+  regressions; +1 gate.
+- Full suite then re-run through the TRACKED runner (`wb_suite.sh`): 183 passed /
+  9 failed, `failed:` line names all 9, exit 1. Empirically confirms no
+  regressions. No fix needed to either runner — the earlier "under-reporting"
+  was a parser bug of mine (sliced FAILING GATES -> === RESULT, a backwards
+  range, and read the empty result as a short list).
 - Mutation 8/8 caught against a byte-verified tree, including M7 (the frequency
   regression that every value-based check passes) and M6 (R191's shared-state
   defect, so the EQ is now guarded against the previous cycle's bug too).

@@ -842,17 +842,19 @@ build/wb_test_perf_export: build/tools/test_perf_export.o $(CORE_OBJS)
 test_perf_export: build/wb_test_perf_export
 	./build/wb_test_perf_export
 
-build/wb_test_mv: build/tools/test_mv.o $(CORE_OBJS)
+# R203: test_mv and test_export_mv were R071 debug programs that opened
+# /tmp/mv_script.txt, printed "no script" and returned 1 when it was absent.
+# They contained no CHECK() macro, asserted nothing, and had been failing in
+# the suite for many cycles while wb_agent_command() - a 1000-line dispatcher
+# behind 100+ commands, and the only thing they touched - went untested.
+# They are replaced by one gate that self-provisions its own script.
+# The old sources are left on disk untouched: deleting someone's work is not
+# a repair, and the exporter one is still a useful manual probe.
+test_agent_script: build/wb_test_agent_script
+	./build/wb_test_agent_script
+
+build/wb_test_agent_script: tests/test_agent_script.c $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
-
-test_mv: build/wb_test_mv
-	./build/wb_test_mv
-
-build/wb_test_export_mv: build/tools/test_export_mv.o $(CORE_OBJS)
-	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
-
-test_export_mv: build/wb_test_export_mv
-	./build/wb_test_export_mv
 
 # ---- export queue test (R078: wired to real node pipeline) ----
 

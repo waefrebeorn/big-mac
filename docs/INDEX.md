@@ -930,6 +930,66 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R203 - two "failing gates" that were not gates
+- Full suite 176 passed / 4 failed, down from 6. No regressions.
+- Mutation 6/6, tree byte-verified.
+- `docs/R203-fake-gates-agent-dispatcher.md` | `tests/test_agent_script.c` |
+  `tests/mut/mut_agent_script.py`
+- The six remaining suite failures had never been measured. test_mv and
+  test_export_mv were the two nobody had opened. What they are:
+      FILE *scr = fopen("/tmp/mv_script.txt", "r");
+      if (!scr) { printf("no script\n"); return 1; }
+      int rc = wb_agent_run(scr, s, e);
+  R071 debug programs. They depend on a /tmp file that does not exist, contain
+  NO CHECK() macro at all - not one assertion between them - and were counted as
+  two permanently-failing gates for many cycles. test_export_mv is 22 lines,
+  test_mv is 39.
+- WHAT THEY WERE POINTING AT: wb_agent_run -> wb_agent_command is a 1048-LINE
+  DISPATCHER BEHIND 119 COMMANDS - the scripted interface to the whole editor
+  (edit-*, export, marker, chapters, fcpxml, edl, colour spaces, tonemapping,
+  audio FX, export queue, undo) - and it had NO TEST AT ALL. Worse, these two
+  were the only things touching it and could never have worked, so the
+  dispatcher had been unexercised since R071.
+- THE REPLACEMENT: wb_agent_run reads commands from a FILE*, so a gate needs no
+  fixture on disk - it writes its own script, runs it, and asserts on the
+  session that comes out. Self-provisioning, cleans up after itself.
+  23 checks: argument handling, empty script, single command, a sequence
+  accumulating in order, the edit-graph lifecycle, unknown commands, failure
+  propagation, comments/blank lines, and an over-long line vs the 2048 buffer.
+- MEASURED: "" -> rc 0, untouched. "marker 2.5 intro" -> 1 marker at 2.500s
+  (SECONDS, not samples). Three markers -> 3, in script order. Unknown command
+  -> rc -1. good/bad/good -> rc -1 but BOTH valid markers still applied.
+  The last two matter most for a scriptable interface: an unknown command must
+  NOT be silently accepted (a typo would do nothing and still report success),
+  and the run is deliberately NOT transactional.
+- A DEFECT THE GATE FOUND IN ITSELF: the first version asserted
+  "edit-add-track with no graph returns -1". It returned 0, and the output said
+  why: "edit-add-track: 1 'Video'". src/wb_agent.c holds
+      static wb_edit_graph *g_agent_edit = NULL;
+  - the edit graph is PROCESS-GLOBAL, outliving wb_engine_destroy and every
+  wb_session_create. So the "no graph" ordering constraint is enforced only on
+  the very FIRST edit command in the process, and two sessions in one process
+  share one graph. Now ASSERTED by check 10 ("KNOWN DEFECT: the previous
+  session's graph is still reachable") - asserting a defect is how it stays
+  visible; fixing it will FAIL that check, which is the signal to delete it.
+  It also invalidated a second assertion, which used edit-add-track as its
+  failing line - by then it SUCCEEDED because of the leak, so the run reported
+  rc 0. An unknown command, which always fails, is used instead.
+- COVERAGE 4 OF 119, printed by the gate and asserted as a floor so it cannot
+  quietly go down. The 115 undriven include the ones that matter most for a
+  video toolkit: export, edl, fcpxml, chapters, export-queue-*, the colour-space
+  conversions, the tonemap modes, the audio FX block.
+- One earlier draft of mutant M7 was a NO-OP (it renamed a variable and changed
+  nothing) and would have been reported as a miss for the wrong reason. It was
+  cut rather than counted.
+- The two old debug programs are LEFT ON DISK untouched - deleting someone's
+  work is not a repair, and test_export_mv is still a usable manual probe - they
+  are simply no longer gates.
+- NOT done: g_agent_edit is still process-global (fixing it means threading the
+  graph through the session or engine, touching every reference). The suite's
+  remaining FOUR failures are still unmeasured: test_autoreframe,
+  test_sampler_inst, test_stem_split, test_youtube_upload.
+
 ## R202 - the suite was running 193 gates when there are 179
 - Full suite 175 passed / 6 failed out of 181 runs, down from 193 - the 13
   wasted repeats are gone. Same six failures. test_launchpad_mk2 is green.

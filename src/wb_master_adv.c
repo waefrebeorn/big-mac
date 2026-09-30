@@ -136,9 +136,13 @@ typedef struct {
     int   bass_mono_enabled;
 
     /* Crossover splits */
-    lr4_split split1;            /* 100 Hz  */
-    lr4_split split2;            /* 1000 Hz */
-    lr4_split split3;            /* 8000 Hz */
+    /* R190: separate state per channel. This was one shared lr4_split per
+     * frequency, and lr4_biquad_tick() mutates its state in place, so the
+     * right channel reached the left filter. The identical defect was fixed in
+     * wb_mastering_pro.c first; see docs/R190-stereo-crossover-state.md. */
+    lr4_split split1[2];         /* 100 Hz  [0]=L [1]=R */
+    lr4_split split2[2];         /* 1000 Hz */
+    lr4_split split3[2];         /* 8000 Hz */            /* 8000 Hz */
 
     /* Bass mono crossover */
     lr4_split bm_split;          /* 120 Hz */
@@ -191,9 +195,13 @@ void *wb_master_adv_create(uint32_t sr) {
     m->buf_cap = WB_MAX_BLOCK;
 
     /* Initialize crossovers */
-    lr4_split_init(&m->split1, (float)sr, 100.0f);
-    lr4_split_init(&m->split2, (float)sr, 1000.0f);
-    lr4_split_init(&m->split3, (float)sr, 8000.0f);
+    /* R190: each crossover has one state per channel - see the struct. */
+    lr4_split_init(&m->split1[0], (float)sr, 100.0f);
+    lr4_split_init(&m->split1[1], (float)sr, 100.0f);
+    lr4_split_init(&m->split2[0], (float)sr, 1000.0f);
+    lr4_split_init(&m->split2[1], (float)sr, 1000.0f);
+    lr4_split_init(&m->split3[0], (float)sr, 8000.0f);
+    lr4_split_init(&m->split3[1], (float)sr, 8000.0f);
     lr4_split_init(&m->bm_split, (float)sr, 120.0f);
 
     /* Per-band compressors with sensible mastering defaults */
@@ -330,30 +338,30 @@ int wb_master_adv_process(void *inst, wb_sample *out_l, wb_sample *out_r,
         float in_r_s = out_r[i];
 
         /* First split at 100 Hz */
-        float lo_l = lr4_split_low(&m->split1, in_l_s);
-        float lo_r = lr4_split_low(&m->split1, in_r_s);
-        float hi_l = lr4_split_high(&m->split1, in_l_s);
-        float hi_r = lr4_split_high(&m->split1, in_r_s);
+        float lo_l = lr4_split_low(&m->split1[0], in_l_s);
+        float lo_r = lr4_split_low(&m->split1[1], in_r_s);
+        float hi_l = lr4_split_high(&m->split1[0], in_l_s);
+        float hi_r = lr4_split_high(&m->split1[1], in_r_s);
 
         /* Band 0 = lo (sub) */
         m->band_l[0][i] = lo_l;
         m->band_r[0][i] = lo_r;
 
         /* Second split at 1000 Hz (on the hi from first split) */
-        float mid_l = lr4_split_low(&m->split2, hi_l);
-        float mid_r = lr4_split_low(&m->split2, hi_r);
-        float upper_l = lr4_split_high(&m->split2, hi_l);
-        float upper_r = lr4_split_high(&m->split2, hi_r);
+        float mid_l = lr4_split_low(&m->split2[0], hi_l);
+        float mid_r = lr4_split_low(&m->split2[1], hi_r);
+        float upper_l = lr4_split_high(&m->split2[0], hi_l);
+        float upper_r = lr4_split_high(&m->split2[1], hi_r);
 
         /* Band 1 = mid (low-mid) */
         m->band_l[1][i] = mid_l;
         m->band_r[1][i] = mid_r;
 
         /* Third split at 8000 Hz (on the upper from second split) */
-        float treble_l = lr4_split_low(&m->split3, upper_l);
-        float treble_r = lr4_split_low(&m->split3, upper_r);
-        float air_l = lr4_split_high(&m->split3, upper_l);
-        float air_r = lr4_split_high(&m->split3, upper_r);
+        float treble_l = lr4_split_low(&m->split3[0], upper_l);
+        float treble_r = lr4_split_low(&m->split3[1], upper_r);
+        float air_l = lr4_split_high(&m->split3[0], upper_l);
+        float air_r = lr4_split_high(&m->split3[1], upper_r);
 
         /* Band 2 = treble (high-mid) */
         m->band_l[2][i] = treble_l;

@@ -201,7 +201,8 @@ clean:
 	test_wet_blend_nofork \
 	test_wet_blend_nofork_asan \
 	test_makefile_rules \
-	test_sample_slice
+	test_sample_slice \
+	test_stereo_isolation
 
 build/wb_test_video: build/tools/test_video.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
@@ -326,6 +327,16 @@ build/wb_test_sample_slice: build/tools/test_sample_slice.o
 
 test_sample_slice: build/wb_test_sample_slice build/wb_sample_slice
 	./build/wb_test_sample_slice
+
+# ---- R190: stereo crossover isolation gate ----
+# R190 found ONE lr4_split per frequency shared by L and R, and
+# lr4_biquad_tick() mutates its state in place, so the right channel reached
+# the left filter. Measured 33% degradation. See docs/R190-stereo-crossover-state.md.
+build/wb_test_stereo_isolation: build/tools/test_stereo_isolation.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+
+test_stereo_isolation: build/wb_test_stereo_isolation
+	./build/wb_test_stereo_isolation
 
 # ---- R184: Makefile structural gate ----
 # R183 found a recipe with no target that silently overrode a correct rule for

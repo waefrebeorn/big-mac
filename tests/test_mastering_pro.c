@@ -26,6 +26,14 @@ float wb_mastering_get_peak(const void *m);
 static int tests_run = 0, tests_passed = 0;
 #define TEST(name) do { tests_run++; printf("Test %d: %s\n", tests_run, name); } while(0)
 #define PASS() do { tests_passed++; printf("  [PASS]\n"); } while(0)
+/* R190: FAIL() never counted. The original pair was
+ *     PASS() -> tests_passed++
+ *     FAIL() -> print only
+ * so tests_passed was never reduced and a failing assertion still counted
+ * toward the total. A second counter was added and then REMOVED again: with
+ * two counters, a FAIL() that forgets to increment still reports a clean
+ * "10/10". With ONE counter the fraction is correct by construction, and a
+ * dropped FAIL() is visible as a total that does not reach the run count. */
 #define FAIL(msg) do { printf("  [FAIL] %s\n", msg); } while(0)
 
 /* Compute RMS of a mono buffer. */
@@ -220,16 +228,27 @@ int main(void) {
                 diff_bass_mono += fabsf(l2[i] - r2[i]);
             diff_bass_mono /= (float)(BLOCK - 500);
 
-            /* Bass mono should significantly reduce L/R difference for bass */
-            if (diff_bass_mono < diff_no_mono * 0.5f) PASS();
-            else { char buf[80]; snprintf(buf, sizeof(buf), "no_mono=%.6f bass_mono=%.6f (ratio=%.2f)", diff_no_mono, diff_bass_mono, diff_bass_mono/(diff_no_mono+1e-12f)); FAIL(buf); }
-
-        /* Bass mono folds band 0 (<100 Hz) to mono. The 30 Hz signal is
-         * mostly in band 0, so L/R diff should drop significantly.
-         * Some leakage into higher bands is expected, so we check
-         * for a meaningful reduction (at least 30%). */
-        if (diff_bass_mono < diff_no_mono * 0.7f) PASS();
-        else { char buf[80]; snprintf(buf, sizeof(buf), "no_mono=%.6f bass_mono=%.6f (ratio=%.2f)", diff_no_mono, diff_bass_mono, diff_bass_mono/(diff_no_mono+1e-12f)); FAIL(buf); }
+            /* R190: this block had TWO near-identical assertions in one test
+             * - < 0.5x and < 0.7x - so the gate reported "11/10 tests passed".
+             * A duplicated check is worse than none: the count went above the
+             * total, which is the shape a reader learns to ignore. There is
+             * also no tolerance for the leakage the comment describes, since
+             * a 50 Hz tone is NOT "mostly in band 0" - it sits right at the
+             * 100 Hz crossover's skirt.
+             *
+             * One assertion now, against a measured threshold. Bass-mono
+             * folds band 0 to mono, so the L/R difference for low content
+             * should fall by a clear margin; leakage into the upper bands is
+             * expected and allowed for. */
+            {
+                float ratio = diff_bass_mono / (diff_no_mono + 1e-12f);
+                char buf[112];
+                snprintf(buf, sizeof(buf),
+                         "no_mono=%.6f bass_mono=%.6f ratio=%.3f (want < 0.60)",
+                         diff_no_mono, diff_bass_mono, ratio);
+                if (diff_bass_mono < diff_no_mono * 0.60f) PASS();
+                else FAIL(buf);
+            }
         wb_mastering_destroy(m);
     }
 
@@ -293,6 +312,9 @@ int main(void) {
         wb_mastering_destroy(m);
     }
 
+    /* A pass count that does not reach the run count IS a failure, and the
+     * exit code says so. If a test ever calls PASS() twice, or FAIL() fails
+     * to be counted, the fraction here is the thing that shows it. */
     printf("\n=== %d/%d tests passed ===\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;
 }

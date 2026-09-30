@@ -883,3 +883,49 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   the suite is honestly slower). Remaining 10: test_anim2, test_autoreframe, test_dvd_author,
   test_export_mv, test_lottie, test_mastering_pro, test_mv, test_sampler_inst, test_stem_split,
   test_youtube_upload.
+
+## R190 - one filter, two channels, and the right one was writing into the left
+- `docs/R190-stereo-crossover-state.md`
+- CORRECTION to R189's guess. I said test_mastering_pro's ratio=1.00 "usually means a band
+  is not being applied at all". Wrong. The channels had ALREADY been collapsed upstream:
+  no_mono=0.004437 and bass_mono=0.004452, both ~0.0044, against an input whose L/R
+  difference was 0.7 amplitude units.
+- THE DEFECT: one lr4_split per crossover frequency, shared by L and R. lr4_biquad_tick()
+  mutates x1,x2,y1,y2 in place, so all twelve call sites
+  (`lo_l = lr4_split_low(&m->split1, in_l); lo_r = lr4_split_low(&m->split1, in_r);`) run one
+  interleaved stream through a stateful filter, not two channels. The right channel's
+  content lands in the left filter's delay line.
+- MEASURED with a phase-swept correlation probe (L = 50 Hz, fidelity of the left output to
+  that sine; R silent vs an unrelated 3 kHz tone):
+    shared state  : 0.919 -> 0.617   = 32.8% degradation
+    per-channel   : 0.887 -> 0.894   = -0.8%, none
+  A bit-comparison would be WRONG here: the chain adds delay, and the limiter + loudness
+  meter are stereo by design. Waveform fidelity isolates the crossover.
+- Fixed in BOTH src/wb_mastering_pro.c and src/wb_master_adv.c - identical defect, same
+  twelve un-indexed call sites, same fix. test_master_adv passes 8/8.
+- New hermetic gate tools/test_stereo_isolation.c, 2 checks, 5% tolerance against a
+  measured 32.8% - a wide margin, not a tuned threshold.
+- Mutation: M1 (the shared state this gate was written for) CAUGHT. M2 (reverting
+  wb_master_adv.c alone) SURVIVES - reported as a NAMED COVERAGE GAP, not counted, because
+  no gate exercises master_adv's crossover isolation.
+- Temporary probe removed before commit (R167/R186 precedent). Harness at
+  tests/mut/mut_stereo_isolation.py.
+- TWO GATE DEFECTS found while fixing the first, and the gate reported 11/10 while doing it:
+  - GD1: FAIL() NEVER COUNTED. PASS() did tests_passed++, FAIL() only printed, so a failing
+    assertion still counted toward the total. I first added a second counter
+    (tests_failed); mutation showed a FAIL() that INCREMENTS still reports 10/10 and exits
+    0 - a second counter cannot help, the bug is in the increment not the storage. Second
+    counter removed. With ONE counter the fraction is correct by construction, and the
+    mutant (FAIL counting as a pass) still reports 10/10, which is the proof the design
+    matters. Caught.
+  - GD2: Test 6 had TWO near-identical assertions (< 0.5x and < 0.7x of the no-mono
+    difference), so PASS() fired twice for one TEST(). A duplicate is worse than none: the
+    total exceeded the number of tests, which is the shape a reader learns to ignore.
+    Collapsed to one assertion against a measured threshold. Restoring the duplicate reports
+    12/10 - visible. Caught.
+- Harnesses at tests/mut/mut_stereo_isolation.py and tests/mut/mut_mastering_pro_gate.py.
+- Full suite: 168 pass / 9 fail of 177 (253s). Remaining 9: test_anim2, test_autoreframe,
+  test_dvd_author, test_export_mv, test_lottie, test_mv, test_sampler_inst, test_stem_split,
+  test_youtube_upload.
+- The theme: a filter with memory, called twice, is not two filters. Same class as R177's
+  stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.

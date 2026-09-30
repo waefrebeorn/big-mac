@@ -25,9 +25,11 @@ __m128 wb_osc_process_wt4(__m128 *phases, float inc);
 
 typedef float wb_sample;
 
-typedef struct { double phase, phase_inc, last_out; } wb_osc;
-typedef struct { int stage; float level, a, d, s, r, sr; } wb_env;
-typedef struct { float b0, b1, b2, a1, a2, x1, x2, y1, y2, sr; } wb_biquad;
+/* R205: was a private copy missing `detune`. The public one is a safe
+ * superset here - this file never reads detune. */
+#include "wbus/wbus_dsp.h"
+/* R205: wb_env now comes from wbus/wbus_dsp.h */
+/* R205: wb_biquad now comes from wbus/wbus_dsp.h */
 
 #define MAX_VOICES 16
 

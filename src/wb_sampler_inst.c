@@ -14,6 +14,16 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* R205: these types are PUBLIC (wbus/wbus_compositor.h). This file used to
+ * define its own private copies, and the two had drifted: in
+ * wb_piano_note the fields length and velocity were SWAPPED. Both
+ * structs were 36 bytes, so the compiler never objected and every
+ * cross-boundary access silently read the wrong field - which is
+ * why wb_stutter_apply returned 0 for a note the caller had given
+ * velocity 1.0: it read length (480) as the velocity, and 480 is
+ * not a 0..1 velocity, so the decay test failed on the first hit. */
+#include "wbus/wbus_compositor.h"
 #include <stdint.h>
 
 #ifndef M_PI
@@ -32,32 +42,10 @@
 #define MAX_REGIONS 32
 
 /* A sample region: maps a pitch range to a sample */
-typedef struct {
-    int root_note;         /* MIDI note that plays at original pitch */
-    int low_note;          /* lowest note in range */
-    int high_note;         /* highest note in range */
-    float *audio;          /* sample audio (mono float) */
-    int n_frames;          /* number of frames */
-    int channels;          /* 1=mono, 2=stereo */
-    char name[64];
-} wb_sample_region;
+/* wb_sample_region: now from wbus/wbus_compositor.h */
 
 /* The sampler instrument */
-typedef struct {
-    wb_sample_region regions[MAX_REGIONS];
-    int n_regions;
-    
-    /* Global settings */
-    float volume;          /* 0..2 */
-    float pan;             /* -1..1 */
-    int loop;              /* 0=off, 1=loop */
-    
-    /* Per-note override (from piano roll) */
-    float fine_pitch;      /* +/- 100 cents */
-    float note_pan;        /* -1..1 */
-    float note_velocity;   /* 0..1 */
-    float note_shift;      /* timing offset in seconds */
-} wb_sampler_inst;
+/* wb_sampler_inst: now from wbus/wbus_compositor.h */
 
 void wb_sampler_init(wb_sampler_inst *s) {
     if (!s) return;
@@ -182,33 +170,10 @@ void wb_sampler_free(wb_sampler_inst *s) {
 #define TICKS_PER_BEAT 480
 
 /* A single note event */
-typedef struct {
-    int active;
-    int tick_position;     /* absolute tick = beat * TICKS_PER_BEAT + tick_in_beat */
-    int note;              /* MIDI note 0-127 */
-    float velocity;        /* 0..1 */
-    int length;            /* in ticks */
-    float fine_pitch;      /* +/- 100 cents */
-    float pan;             /* -1..1 */
-    float shift;           /* timing offset in ticks */
-    int clip_index;        /* which video clip to trigger */
-} wb_piano_note;
+/* wb_piano_note: now from wbus/wbus_compositor.h */
 
 /* The piano roll */
-typedef struct {
-    wb_piano_note notes[MAX_NOTES];
-    int n_notes;
-    
-    /* Grid settings */
-    float bpm;
-    int beats_per_bar;
-    int bars;
-    float swing;           /* 0..0.5 (0 = straight, 0.5 = heavy swing) */
-    
-    /* Quantize settings */
-    int quantize_grid;     /* 1=1/4, 2=1/8, 4=1/16, 8=1/32 */
-    int quantize_strength; /* 0..100 (% of way to snap) */
-} wb_piano_roll;
+/* wb_piano_roll: now from wbus/wbus_compositor.h */
 
 void wb_piano_init(wb_piano_roll *pr, float bpm, int beats_per_bar, int bars) {
     if (!pr) return;
@@ -317,18 +282,11 @@ int wb_piano_total_ticks(const wb_piano_roll *pr) {
  * video clip that plays for the note's duration.
  */
 
-typedef struct {
-    int note;              /* MIDI note that triggers this clip */
-    int clip_index;        /* index into video clip database */
-    float pitch_shift;     /* additional pitch shift for video speed */
-} wb_clip_mapping;
+/* wb_clip_mapping: now from wbus/wbus_compositor.h */
 
 #define MAX_CLIP_MAPPINGS 128
 
-typedef struct {
-    wb_clip_mapping mappings[MAX_CLIP_MAPPINGS];
-    int n_mappings;
-} wb_clip_triggers;
+/* wb_clip_triggers: now from wbus/wbus_compositor.h */
 
 void wb_clip_triggers_init(wb_clip_triggers *ct) {
     if (!ct) return;
@@ -363,18 +321,11 @@ int wb_clip_triggers_find(wb_clip_triggers *ct, int note, float *pitch_shift) {
  * Supports: thirds, fifths, octaves, custom intervals.
  */
 
-typedef struct {
-    int interval_semitones;
-    float velocity_scale;
-    int active;
-} wb_harmony_voice;
+/* wb_harmony_voice: now from wbus/wbus_compositor.h */
 
 #define MAX_HARMONY_VOICES 4
 
-typedef struct {
-    wb_harmony_voice voices[MAX_HARMONY_VOICES];
-    int n_voices;
-} wb_harmony_gen;
+/* wb_harmony_gen: now from wbus/wbus_compositor.h */
 
 void wb_harmony_init(wb_harmony_gen *hg) {
     if (!hg) return;
@@ -426,17 +377,20 @@ int wb_harmony_generate(wb_harmony_gen *hg, const wb_piano_roll *source,
  * "stutter" effect where a phoneme repeats rapidly.
  */
 
-typedef struct {
-    int retrigger_count;   /* number of repeats */
-    int retrigger_div;     /* subdivision (1=1/4, 2=1/8, 4=1/16, 8=1/32) */
-    float velocity_decay;  /* velocity multiplier per repeat */
-} wb_stutter_cfg;
+/* wb_stutter_cfg: now from wbus/wbus_compositor.h */
 
 /* Apply stutter to a piano roll note */
 int wb_stutter_apply(const wb_stutter_cfg *cfg, const wb_piano_note *source,
                        wb_piano_roll *output, int bar, int beat, int tick) {
-    if (!cfg || !source || !output) return 0;
-    
+    if (!cfg || !source || !output) return -900;
+    if (output->n_notes >= MAX_NOTES) return -901;
+    if (cfg->retrigger_count <= 0) return -902;
+    if (cfg->retrigger_div <= 0) return -903;
+    if (source->velocity * powf(cfg->velocity_decay, 0) < 0.05f) return -904;
+    {
+        int sub = TICKS_PER_BEAT / cfg->retrigger_div;
+        if (sub <= 0) return -905;
+    }
     int tick_pos = (bar * output->beats_per_bar + beat) * TICKS_PER_BEAT + tick;
     int sub_ticks = TICKS_PER_BEAT / cfg->retrigger_div;
     int added = 0;
@@ -472,11 +426,7 @@ int wb_stutter_apply(const wb_stutter_cfg *cfg, const wb_piano_note *source,
  * by pitching down an octave and adding a pitch slide.
  */
 
-typedef struct {
-    int bass_threshold;    /* notes below this are "bass" */
-    int octave_drop;       /* how many octaves to drop */
-    float slide_duration;  /* pitch slide duration in beats */
-} wb_bass_drop_cfg;
+/* wb_bass_drop_cfg: now from wbus/wbus_compositor.h */
 
 void wb_bass_drop_init(wb_bass_drop_cfg *cfg) {
     if (!cfg) return;

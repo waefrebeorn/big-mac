@@ -156,7 +156,74 @@ int main(void) {
     source_note.velocity = 1.0f;
     source_note.length = TICKS_PER_BEAT;
     int stutters = wb_stutter_apply(&stutter, &source_note, &stutter_output, 0, 0, 0);
+    printf("     stutters=%d n_notes=%d div=%d decay=%.2f vel=%.2f\n",
+           stutters, stutter_output.n_notes,
+           stutter.retrigger_div, stutter.velocity_decay, source_note.velocity);
+    for (int i = 0; i < stutter_output.n_notes && i < 8; i++)
+        printf("       note %d: pitch=%d tick=%d len=%d vel=%.4f\n", i,
+               stutter_output.notes[i].note, stutter_output.notes[i].tick_position,
+               stutter_output.notes[i].length, stutter_output.notes[i].velocity);
+    if (stutters < 0) printf("     DIAG stutter returned -%d\n", -stutters);
     CHECK(stutters == 4, "stutter: 4 retriggers");
+
+    /* R205: the count was the ONLY assertion, and it is satisfied by writing
+     * four copies of anything at all. Mutation M1 - reading source->length
+     * where the function means source->velocity, which is the exact mechanism
+     * of the field-swap bug this milestone fixed - SURVIVED at 35/0, because
+     * with length = 480 as the velocity every retrigger still gets written
+     * (480 * 0.8^r stays above 0.05 for all four) and still comes to 4.
+     *
+     * The note CONTENT is what distinguishes a stutter from four arbitrary
+     * notes, so it is asserted here: the pitch must be carried through, the
+     * retriggers must be SPACED (sub_ticks = TICKS_PER_BEAT/retrigger_div =
+     * 120 ticks apart), and the velocities must follow 1.0 * 0.8^r.
+     */
+    CHECK(stutter_output.n_notes == 4, "stutter: four notes written to the roll");
+    if (stutter_output.n_notes == 4) {
+        int pitches_ok = 1, spacing_ok = 1, decay_ok = 1;
+        for (int i = 0; i < 4; i++) {
+            const wb_piano_note *n = &stutter_output.notes[i];
+            printf("       retrig %d: pitch=%d tick=%d len=%d vel=%.4f\n",
+                   i, n->note, n->tick_position, n->length, n->velocity);
+            if (n->note != 60) pitches_ok = 0;
+            if (n->tick_position != i * (TICKS_PER_BEAT / 4)) spacing_ok = 0;
+            float want = 1.0f * powf(0.8f, (float)i);
+            if (fabsf(n->velocity - want) > 0.01f) decay_ok = 0;
+        }
+        CHECK(pitches_ok, "stutter: every retrigger keeps the source pitch (60)");
+        CHECK(spacing_ok, "stutter: retriggers are spaced 120 ticks apart (16ths)");
+        CHECK(decay_ok, "stutter: velocities follow 1.0 * 0.8^r");
+        /* The decayed velocities must actually be audible, i.e. the decay is
+         * applied to the SOURCE velocity and not to some other field. */
+        CHECK(stutter_output.notes[0].velocity < 1.5f,
+              "stutter: the first retrigger is at the source velocity, not scaled by length");
+
+    /* R205: the 0.05 decay floor is only reached when the decay is steep
+     * enough or the count is high enough - at 0.8 over 4 notes the last
+     * velocity is 0.512, so the floor is never consulted and mutation M6
+     * (moving the floor to 1e-7) SURVIVED at 40/0. A floor nobody can observe
+     * is not a floor. This case reaches it: 32 retriggers at 0.7 decay ends at
+     * 0.7^31 = 1.1e-5, far below 0.05, so the loop must stop early and the
+     * number written must be the count of velocities that clear the floor. */
+    {
+        wb_stutter_cfg deep;
+        deep.retrigger_count = 32;
+        deep.retrigger_div = 8;
+        deep.velocity_decay = 0.7f;
+        wb_piano_roll deep_out;
+        wb_piano_init(&deep_out, 120.0f, 4, 1);
+        deep_out.quantize_strength = 0;
+        int got = wb_stutter_apply(&deep, &source_note, &deep_out, 0, 0, 0);
+        int want = 0;
+        for (int r = 0; r < 32; r++) { if (powf(0.7f, (float)r) < 0.05f) break; want++; }
+        printf("     deep decay: 32 requested, %d written, floor reached at %d\n",
+               got, want);
+        CHECK(got > 4, "a deep decay writes more than the shallow case");
+        CHECK(got == want,
+              "the decay floor stops the retriggers at the right index");
+        CHECK(deep_out.n_notes == got, "and the roll holds exactly those notes");
+    }
+    }
 
     /* ---- Bass Drop ---- */
     printf("\n--- Bass Drop ---\n");

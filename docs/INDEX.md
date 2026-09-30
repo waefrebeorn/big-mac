@@ -930,6 +930,75 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R205 - a type name that meant two different things
+- Full suite 177 passed / 3 failed. test_sampler_inst 34/35 -> 43/43.
+- Mutation 6/6, tree byte-verified. TWO survivors first, both about what the
+  gate did not look at:
+  - M1 (reading source->length instead of source->velocity - the EXACT mechanism
+    of the field-swap bug just fixed) survived because the gate's only stutter
+    assertion was the COUNT. With length=480 as the velocity, 480*0.8^r still
+    clears 0.05 for all four, so 4 notes are written and the count is still 4.
+    The note CONTENT is now asserted: pitch 60 carried through, retriggers
+    spaced 120 ticks apart, velocities following 1.0*0.8^r (measured
+    1.0000 / 0.8000 / 0.6400 / 0.5120 at ticks 0/120/240/360).
+  - M6 (the 0.05 decay floor) survived because the floor is only REACHED with a
+    steep decay or a high count; at 0.8 over 4 notes the last velocity is 0.512
+    and the floor is never consulted. A floor nobody can observe is not a floor.
+    A deep case now reaches it: 32 retriggers at 0.7 ends at 0.7^31 = 1.1e-5,
+    and the loop stops at 9 written, floor reached at index 9.
+- A STALE OBJECT BIT AGAIN: after restoring byte-identical source the gate
+  reported 34/36. The source was right; build/src/wb_sampler_inst.o was not.
+  rm -f on the object and binary, then rebuild: 43/43. Third occurrence
+  (R197, R204, R205) - which is why the harness now rm -f's rather than
+  trusting a byte comparison to imply a fresh build.
+- `docs/R205-type-name-meant-two-things.md` | `tests/mut/audit_type_collisions.py` |
+  `tests/mut/mut_sampler_inst.py`
+- SYMPTOM: "FAIL: stutter: 4 retriggers". The test builds a note with
+  velocity=1.0, retrigger_count=4, velocity_decay=0.8 and expects 4 retriggers.
+  MEASURED: 0 retriggers, 0 notes written - not 3, not a wrong pitch, NOTHING.
+- The loop cannot produce 0: r=0..3 gives vel 1.0000 / 0.8000 / 0.6400 / 0.5120,
+  none below the 0.05 floor. So either the NULL early-return fired or the loop
+  was never entered. Probing the function's own branches - by encoding each
+  into the return value, since the file has no <stdio.h> - gave -904, i.e.
+  "the velocity test failed on the first iteration" with velocity=1.0 set.
+- THE CAUSE: src/wb_sampler_inst.c DOES NOT INCLUDE wbus/wbus_compositor.h. It
+  defines its own wb_piano_note, and the two had DRIFTED - length and velocity
+  were SWAPPED. Confirmed by compiling both and printing offsetof:
+      note 8/8, length 12/16, velocity 16/12, fine_pitch 20/20
+  Both structs are 36 bytes with all-4-byte fields, so the compiler never
+  objected, sizeof matched so nothing looked wrong at the ABI level either, and
+  every cross-boundary access silently read the wrong field. The caller wrote
+  length=480 at offset 12 and velocity=1.0 at 16; the function read offset 12
+  as the velocity - 480, not a 0..1 velocity, so the decay floor rejected it
+  and the loop broke immediately.
+- THE FIX: delete all ten private typedefs and include the public header. It
+  compiled clean and test_sampler_inst went to 35/35 on the first attempt,
+  which is the strongest evidence the public types were the intended ones.
+- THE SCAN, because a test-only gate CANNOT find this class - everything
+  compiles cleanly. tests/mut/audit_type_collisions.py collects every struct
+  typedef'd in both a public header and a source file and grades the collisions.
+  It found 36 colliding names: 14 UNRELATED (same name, different things
+  entirely), 5 DRIFTED (same fields, different order or type), 17 SAME.
+      wb_osc   header {phase, phase_inc, last_out, detune}
+               source {phase, phase_inc, last_out}          <- detune missing
+      wb_cmd   header {type, i0,i1,i2, f0,f1}   (a command packet)
+               source {buf, len, cap}            (a growable byte buffer)
+  wb_cmd is TWO UNRELATED TYPES SHARING ONE NAME. So are wb_stutter_minus,
+  wb_sampler_inst, wb_step_seq and a dozen more - every one a silent ABI hazard
+  waiting for a file to exchange one of them.
+- TWO ALREADY FIXED HERE: wb_osc in wb_synth_simd.c (the public type is a safe
+  superset; the file never reads detune), and wb_env + wb_biquad in the same
+  file. wb_biquad is the SAME-SIZE, WRONG-ORDER case a second time (header
+  {sr, b0..a2, x1..y2} vs source {b0..a2, x1..y2, sr}) - the wb_piano_note
+  mechanism twice in one file. Collisions 19 -> 16.
+- NOT done: 16 collisions remain (12 unrelated, 4 drifted), listed by the
+  audit. wb_anim_keyframe - in wb_anim.c, a file already touched four times
+  this session - is among them, as are wb_lut3d, wb_particle, wb_step_seq,
+  wb_seq_track, wb_stutter_pattern. Each needs its own before/after check that
+  the file's own users do not depend on the private shape. The audit grades by
+  field NAME, not compiled layout. 44 source files still include no public
+  header at all - not necessarily wrong, but where the next drift would appear.
+
 ## R204 - the stem separator was discarding 99.5% of the vocals
 - Full suite 176 passed / 4 failed. test_stem_split fixed.
 - test_cloud appeared as a NEW failure in this run. It is NOT a regression and

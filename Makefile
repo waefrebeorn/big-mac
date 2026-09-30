@@ -367,6 +367,16 @@ test_makefile_rules: build/wb_test_makefile_rules
 test_suite_discovery:
 	@bash tests/test_suite_discovery.sh
 
+# R205: a type name must mean one thing across the tree. src/wb_sampler_inst.c
+# had a private wb_piano_note whose `length` and `velocity` were swapped
+# relative to the public header - same size, no diagnostic, and
+# wb_stutter_apply read the wrong field for every caller. The scan reports
+# which colliding names are already wrong (14 unrelated, 5 drifted at the time
+# of writing) so they can be fixed one at a time rather than all at once.
+# Exits 1 while any remain, which is the intended pressure.
+type_collisions:
+	@python3 tests/mut/audit_type_collisions.py
+
 # R181: the same gate under AddressSanitizer, for the defects a value check
 # cannot see. Built in a separate tree so a sanitized object can never reach a
 # shipped binary. See the SAN=address hook at the top of this file.

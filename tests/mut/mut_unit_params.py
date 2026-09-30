@@ -27,9 +27,18 @@ def run_gate():
     return b.returncode, b.stdout + b.stderr
 
 def summary(out):
-    m = re.search(r"(\d+) checks?, (\d+) failures?", out)
-    if not m: return None
-    return (int(m.group(1)), int(m.group(2)))
+    """The LAST summary line, not the first.
+
+    R196: several gates in this tree print one 'N checks, M failures' line per
+    nested sub-harness plus a total at the end (test_compositor emits 149, 151,
+    ... 293). re.search returns the first, so a real failure could be reported
+    against an unrelated sub-suite's clean count - a FALSE CATCH, which is
+    worse than a miss. The verdict is always the process exit code; this is
+    only for the number printed beside it.
+    """
+    ms = re.findall(r"(\d+) checks?, (\d+) failures?", out)
+    if not ms: return None
+    return (int(ms[-1][0]), int(ms[-1][1]))
 
 MUTANTS = [
     ("M1 no-op parameter: set_param succeeds but stores nothing",

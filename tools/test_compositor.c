@@ -2626,6 +2626,7 @@ int main(void) {
     /* ---- R074 hop 219: file-defined demo scene gate ---------------- */
     printf("\n-- file-defined scene (flythrough) --\n");
     {
+        static uint8_t img_probe[320*180*4];
         wb_anim *fa = wb_anim_create(320, 180);
         CHECK(fa != NULL, "scenedemo: anim alloc");
         if (fa) {
@@ -2637,12 +2638,41 @@ int main(void) {
             /* render a mid-flight frame */
             uint8_t *buf = calloc((size_t)320*180, 4);
             printf("scenedemo: rendering...\n"); fflush(stdout);
-            wb_anim_render_frame(fa, 3.9, buf);   /* rings near camera */
+            wb_anim_render_frame(fa, 4.0, buf);   /* end of the flythrough */
             printf("scenedemo: rendered\n"); fflush(stdout);
             int drawn = 0;
             for (int i = 0; i < 320*180; i++)
                 if (buf[i*4+3] > 0) drawn++;
+            /* R196. The old sample was t=3.9 with `drawn > 50`, and it had
+             * been green while the scene rendered NOTHING at any timestamp.
+             * It only ever passed because at the one instant a ring crossed
+             * the near plane the degenerate depth divide smeared it across
+             * 97% of the frame (54,994 of 57,600 pixels). A threshold of ">50"
+             * cannot tell a rendered ring from a full-frame smear.
+             *
+             * Two things are asserted now. First, the scene is visible at its
+             * final frame, where the ring is nearest the camera. Second, and
+             * more importantly, the frame must NOT be mostly filled: a real
+             * ring is a thin annulus, so a frame that is 90% opaque means the
+             * projection has degenerated again, whatever the pixel count. */
+            printf("         scenedemo: %d of 57600 px (%.1f%%)\n",
+                   drawn, drawn * 100.0 / (320*180));
             CHECK(drawn > 50, "scenedemo: rings rasterize");
+            CHECK(drawn < 320*180/4,
+                  "scenedemo: the frame is a ring, not a full-frame smear");
+            /* and the scene must actually animate: the ring is nearer at the
+             * end of the flythrough than at the start. */
+            {
+                memset(img_probe, 0, sizeof(img_probe));
+                wb_anim_render_frame(fa, 3.2, img_probe);
+                int early = 0;
+                for (int i = 0; i < 320*180; i++)
+                    if (img_probe[i*4+3] > 0) early++;
+                printf("         scenedemo: t=3.2 -> %d px, t=4.0 -> %d px\n",
+                       early, drawn);
+                CHECK(drawn > early,
+                      "the ring grows as it approaches the camera");
+            }
             free(buf);
             wb_anim_free(fa);
         }

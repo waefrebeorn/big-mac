@@ -53,6 +53,21 @@ int main(void) {
     wb_anim_key(a, 0, 0.0, 0,0,0, 0,0,0, 1);
     CHECK(wb_anim_key_camera(a, 0.0, 0.3f, 0.5f, 5.0f) == 0, "camera key near");
     CHECK(wb_anim_key_camera(a, 2.0, 0.3f, 0.5f, 14.0f) == 0, "camera key far");
+    /* R196: the two checks above only asserted a return code of 0, so they
+     * passed whether or not the camera did anything. They are kept as
+     * argument-validation checks, and the state they create is now verified
+     * directly: a bad key must be refused, and a good one must change the
+     * sampled distance. */
+    {
+        wb_anim *bad = wb_anim_create(W, H);
+        CHECK(wb_anim_key_camera(bad, 0.0, 0.3f, 0.5f, 0.0f) == -1,
+              "a camera key with distance 0 is refused");
+        CHECK(wb_anim_key_camera(bad, -1.0, 0.3f, 0.5f, 5.0f) == -1,
+              "a camera key at negative time is refused");
+        CHECK(wb_anim_key_camera(NULL, 0.0, 0.3f, 0.5f, 5.0f) == -1,
+              "a camera key on a NULL anim is refused");
+        wb_anim_free(bad);
+    }
     memset(img, 0, sizeof(img));
     wb_anim_render_frame(a, 0.0, img);
     int px_near = 0;
@@ -62,7 +77,41 @@ int main(void) {
     int px_far = 0;
     for (int i = 0; i < W*H; i++) if (img[i*4+3]==255) px_far++;
     printf("         cam near=%d px far=%d px\n", px_near, px_far);
+    /* R196: perspective scales screen area as 1/d^2, so a 5 -> 14 unit dolly
+     * should give (5/14)^2 = 0.1276 of the area. Measured 0.1238, which is
+     * 97% of prediction - the shortfall is the far box clipping against the
+     * frame edge, which is a framing choice rather than a projection error.
+     * The band is deliberately wide enough to accept that but far too narrow
+     * to accept a fixed camera (ratio 1.0) or a linear 1/d projection
+     * (ratio 0.357). */
+    {
+        double expect = (5.0/14.0) * (5.0/14.0);
+        double got = (double)px_far / (double)px_near;
+        printf("         area ratio measured %.4f, perspective predicts %.4f (%.0f%% of predicted)\n",
+               got, expect, got/expect*100.0);
+        CHECK(got < 0.30, "a 5->14 dolly shrinks the object far more than linearly");
+        CHECK(got > 0.05, "the object is still visible at the far key");
+    }
     CHECK(px_near > px_far * 2, "camera dolly-out shrinks the object");
+    /* and the converse: dollying IN must enlarge it. A one-directional camera
+     * would pass the shrink test alone. */
+    {
+        wb_anim *z = wb_anim_create(W, H);
+        wb_mesh *zb = wb_mesh_box(1,1,1, 200,60,60);
+        wb_anim_add_object(z, zb, 200,60,60);
+        wb_anim_key(z, 0, 0.0, 0,0,0, 0,0,0, 1);
+        wb_anim_key_camera(z, 0.0, 0.3f, 0.5f, 14.0f);
+        wb_anim_key_camera(z, 2.0, 0.3f, 0.5f, 5.0f);
+        memset(img, 0, sizeof(img)); wb_anim_render_frame(z, 0.0, img);
+        int px_far2 = 0;
+        for (int i = 0; i < W*H; i++) if (img[i*4+3]==255) px_far2++;
+        memset(img, 0, sizeof(img)); wb_anim_render_frame(z, 2.0, img);
+        int px_near2 = 0;
+        for (int i = 0; i < W*H; i++) if (img[i*4+3]==255) px_near2++;
+        printf("         reverse dolly: 14u=%d px 5u=%d px\n", px_far2, px_near2);
+        CHECK(px_near2 > px_far2 * 2, "dolly-IN enlarges the object too");
+        wb_mesh_free(zb); wb_anim_free(z);
+    }
 
     /* ---- PARENTING: child inherits parent's translation ---- */
     wb_anim *b = wb_anim_create(W, H);

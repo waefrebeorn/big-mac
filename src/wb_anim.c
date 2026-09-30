@@ -324,6 +324,24 @@ void wb_anim_render_frame(wb_anim *a, double t, uint8_t *out_rgba) {
 
     wb_rast_ctx *r = wb_rast_create(a->w, a->h);
     if (!r) return;
+    /* R196: hand the sampled camera to the rasteriser. This call was MISSING.
+     *
+     * The camera was fully implemented - wb_anim_key_camera stores the keys,
+     * render_frame samples and interpolates them into cam_rx/cam_ry/cam_dist,
+     * camera shake composes on top - and then none of it reached the
+     * rasteriser. cam_rx and cam_ry were consumed only by the BILLBOARD and
+     * LOOKCAM paths, and cam_dist was not read anywhere at all.
+     *
+     * The consequence: wb_rast_create() initialises r->dist to 6.0 and nothing
+     * ever changed it, so every frame was rendered from a fixed 6-unit camera
+     * no matter what the keys said. A keyed dolly produced a perfectly
+     * well-formed, completely static image. test_anim2 caught this as
+     * near=14400px far=14400px.
+     *
+     * wb_rast_set_camera() has existed and been declared in wbus_rast.h the
+     * whole time; the perspective divide in wb_rast.c is
+     * `x3 * focal / (z2 + r->dist)`, so the machinery was ready and unwired. */
+    wb_rast_set_camera(r, cam_rx, cam_ry, 0.0f, cam_dist, 0.0f);
     for (int pass = 1; pass <= 2; pass++) {
     /* R074 hop 199 (G-SF015 fix): pass 1 renders LIT non-emissive
      * objects; pass 2 renders ONLY emissive objects additively over

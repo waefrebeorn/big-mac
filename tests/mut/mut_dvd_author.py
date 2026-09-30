@@ -39,8 +39,9 @@ def run_gate():
     return b.returncode, b.stdout + b.stderr
 
 def summary(out):
-    m = re.search(r"(\d+) checks, (\d+) failures", out)
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    ms = re.findall(r"(\d+) checks, (\d+) failures", out)
+    if not ms: return None
+    return (int(ms[-1][0]), int(ms[-1][1]))
 
 MUTANTS = [
     ("M1 header's wb_dvd_button shrinks back to 5 fields",

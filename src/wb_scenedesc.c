@@ -62,6 +62,25 @@ int wb_scenedesc_load(wb_anim *a, const char *path) {
             wb_anim_set_shake(a, v[0]);
             continue;
         }
+        /* R196: scene-level camera. The format could not express a camera at
+         * all, so every .bmscene file was locked to whatever default the
+         * renderer happened to carry. projects/flythrough.bmscene places its
+         * rings at z=-30..-6 and -40..-16, which is behind the camera at both
+         * the rasteriser's default of 6.0 and wb_anim's default of 9.0, so the
+         * demo scene has never put anything on screen. Before R196 the gate
+         * passed anyway, because at the one instant the ring crossed the near
+         * plane the degenerate divide smeared it across 97% of the frame.
+         *
+         * Syntax:  camera <t> <rx> <ry> <dist>
+         * which is exactly wb_anim_key_camera's argument order. */
+        if (!strcmp(kind, "camera")) {
+            if (nv < 5) { fclose(f); return -lineno; }
+            if (wb_anim_key_camera(a, v[0], v[1], v[2], v[3]) < 0) {
+                fprintf(stderr, "scenedesc: bad camera key at line %d\n", lineno);
+                fclose(f); return -lineno;
+            }
+            continue;
+        }
         if (!strcmp(kind, "music")) {
             /* G-SF080 v7: soundtrack path stored for the renderer via
              * a side-channel file next to the scene (simplest contract:

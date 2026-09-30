@@ -1,14 +1,35 @@
 # flythrough.bmscene — file-defined demo scene
+#
+# R196: this file previously had no camera, because the scene format could not
+# express one. Its rings were placed at z = -30..-6 and -40..-16, which is
+# behind the camera at every default the renderer has ever used (6.0 in
+# wb_rast_create, 9.0 in wb_anim_render_frame). Nothing was on screen at any
+# timestamp. The compositor gate passed for years anyway: at the single instant
+# a ring crossed the near plane, the degenerate depth divide smeared it across
+# 97% of the frame, and the check was "more than 50 pixels drawn".
+#
+# The camera is now stated explicitly, and the geometry is placed in front of
+# it. The camera sits at distance 20 looking down -z, so a vertex at z = -20 is
+# on the camera plane and anything with z > -20 is in front.
+#
+# Ring 1 sweeps from z=-18 to z=-10: visible throughout, growing as it nears.
+# Ring 2 trails from z=-30 to z=-19: enters frame partway through.
+#
+# Format reference: "camera <t> <rx> <ry> <dist>" is wb_anim_key_camera's
+# argument order, added to the scene format in R196.
 
-# ring 1 (near)
-torus 1.0 0.3 8
-key 0 0.0 0 0 -30 1
-key 0 4.0 0 0 -6 1
+camera 0.0 0.30 0.50 20.0
+camera 4.0 0.30 0.50 20.0
 
-# ring 2
+# ring 1 (near) — approaches the camera
 torus 1.0 0.3 8
-key 1 0.0 0 0 -40 1
-key 1 4.0 0 0 -16 1
+key 0 0.0 0 0 -18 1
+key 0 4.0 0 0 -10 1
+
+# ring 2 — trails behind, enters frame partway
+torus 1.0 0.3 8
+key 1 0.0 0 0 -30 1
+key 1 4.0 0 0 -19 1
 
 # soundtrack
 music projects/starfox_theme.mid

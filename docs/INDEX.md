@@ -930,6 +930,60 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R196 - the camera was implemented, sampled, interpolated, and thrown away
+- Full suite 185 passed / 7 failed - the same 7 as R195. No regressions.
+  Mutation 7/7 caught, tree byte-verified.
+- `docs/R196-camera-never-reached-the-renderer.md`
+- `test_anim2`'s single remaining failure: `cam near=14400 px far=14400 px`.
+  IDENTICAL. A dolly from 5 to 14 units produced a pixel-for-pixel identical
+  image.
+- Root cause: `wb_anim_render_frame` sampled the keyed camera into
+  cam_rx/cam_ry/cam_dist and never handed it to the renderer. cam_rx/cam_ry were
+  consumed only by the BILLBOARD and LOOKCAM paths; cam_dist was read NOWHERE.
+  `wb_anim.c` called `wb_rast_set_camera` ZERO times.
+- The machinery was ready: wb_rast.c does `x3 * focal / (z2 + r->dist)`, and
+  `wb_rast_set_camera(r,rx,ry,rz,dist,y_off)` has been in wbus_rast.h since the
+  API was written. wb_rast_create() set r->dist = 6.0 and nothing changed it, so
+  EVERY frame in the animation subsystem rendered from a fixed 6-unit camera.
+- Fix: one call. Measured 23481 px near / 2908 px far = 0.1238. Perspective
+  predicts (5/14)^2 = 0.1276, so 97% of prediction - the shortfall is the far
+  box clipping the frame edge. The scaling law is right, not just "smaller".
+- TWO HOLLOW CHECKS in the old gate: `wb_anim_key_camera(...) == 0` only asserted
+  a return code. Now: zero distance / negative time / NULL anim are all refused,
+  the projection check is a quantitative band (0.05 < ratio < 0.30), and a
+  REVERSE dolly was added (14->5 must enlarge) so a one-directional camera
+  cannot pass.
+- THE FIX BROKE test_compositor (291/0 -> 291/1). Stashing the one-line change
+  and measuring both sides showed the demo scene had NEVER rendered:
+  `projects/flythrough.bmscene` puts its rings at z=-30..-6 and -40..-16, behind
+  the camera at BOTH defaults (6.0 and 9.0). Sweeping every timestamp:
+      pre-R196:  0 0 0 0 0 0 0 0 54994   <- only t=4.0
+      post-R196: 0 0 0 0 0 0 0 0 0
+  The 54,994-pixel frame was the degenerate near-plane divide smearing geometry
+  across 95% of the frame - and the gate's `drawn > 50` could not tell that from
+  a rendered ring, so it was GREEN on a scene that had never drawn one.
+- ROOT CAUSE: the scene format could not express a camera. wb_scenedesc
+  understood box/cone/sphere/torus/key/shake/music and nothing else, so every
+  scene was locked to whatever default the renderer carried.
+- Fixed on three fronts: (1) `camera <t> <rx> <ry> <dist>` added to the scene
+  format, a malformed line is a hard parse error with its line number; (2) the
+  scene rewritten to state dist=20 and place its rings in front of it, measured
+  curve now a clean ramp 0 -> 107 -> 374 -> 532 -> 575; (3) the gate now samples
+  t=4.0, asserts the frame is NOT mostly filled (`drawn < 320*180/4`), and
+  asserts the scene animates (t=4.0 > t=3.2). Verified by reverting the scene:
+  the gate now FAILS it where it previously passed.
+- A TENTH HARNESS BUG, and a false catch. The scene mutants first reported
+  "CAUGHT S1 ... gate (149, 0)" - caught with ZERO failures. summary() used
+  re.search, which returns the FIRST match, and test_compositor prints 33
+  summary lines (149, 151, 153 ... 293) because it has nested sub-harnesses. The
+  harness read a clean nested sub-suite and reported a catch it had not earned.
+  A false catch is worse than a miss. Fixed: last match, and the verdict is
+  documented as coming from the exit code. Audited all 13 harnesses - the other
+  gates print one summary each so it was latent everywhere else.
+- NOT done: camera roll has no parameter (rz hard-coded 0); fog and the LOD
+  threshold are world-space, so a live dolly now moves geometry through the fog
+  band with no gate covering it; camera shake is still uncovered.
+
 ## R195 - the DVD VM encoder: six wrong opcodes, 422 lines, no gate at all
 - Full suite 184 passed / 8 failed - the same 8 as R194. No regressions. The new
   gate is discovered by wb_suite.sh without a Makefile rule of its own.

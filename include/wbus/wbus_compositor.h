@@ -937,6 +937,11 @@ void wb_dvd_vm_emit_jump_vts_tt(uint8_t *out, int vts, int title);
 void wb_dvd_vm_emit_call_ss(uint8_t *out, int pgcn);
 void wb_dvd_vm_emit_set_link(uint8_t *out, int dst_reg, int op, int src_type, uint16_t src_val, int link_type, int link_arg);
 void wb_dvd_vm_emit_conditional(uint8_t *out, int cmp_reg, int cmp_op, int cmp_src_type, uint16_t cmp_val, int true_action_count, uint8_t *true_actions);
+/* R195: implemented in wb_dvd_author.c but never declared here, the same
+ * defect as R194's set_video_standard/set_aspect_ratio: unreachable to any
+ * caller. Angle selection needs SetSystem(SPRM 3), and this is the only
+ * function that emits it. */
+void wb_dvd_vm_emit_set_angle(uint8_t *out, int angle_num);
 
 /* ---- HDR preview (R090) ---- */
 struct wb_hdr_preview;

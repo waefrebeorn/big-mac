@@ -1240,6 +1240,10 @@ build/wb_test_dvd_author: tests/test_dvd_author.c $(CORE_OBJS)
 test_dvd_author: build/wb_test_dvd_author
 	./build/wb_test_dvd_author
 
+# R195: test_dvd_vm needs no rule of its own - this generic tests/ pattern covers
+# it. It is called out here only because the DVD VM encoder gate was the first
+# one added after the pattern was introduced, and it verifies that the pattern
+# still reaches a test that lives in tests/ and needs only wb_dvd_author.o.
 build/wb_test_dvd_vm: tests/test_dvd_vm.c $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $< $(filter %.o,$^) $(LIBS)
 

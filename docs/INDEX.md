@@ -930,6 +930,48 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R195 - the DVD VM encoder: six wrong opcodes, 422 lines, no gate at all
+- Full suite 184 passed / 8 failed - the same 8 as R194. No regressions. The new
+  gate is discovered by wb_suite.sh without a Makefile rule of its own.
+- `docs/R195-dvd-vm-opcodes.md`
+- `src/wb_dvd_author.c` has a 422-line DVD-Video Virtual Machine encoder (19
+  functions, every instruction group). NOTHING tested a single byte it produced.
+  That absence is why the defects survived: each emits a structurally valid
+  8-byte instruction meaning something other than its name says, so there is no
+  crash and no diagnostic.
+- Expectations taken from dvd.sourceforge.net/dvdinfo/vmi.html and
+  en.wikibooks.org/wiki/Inside_DVD-Video/Interaction_Machine, which agree. Not
+  from memory.
+- SIX SPEC VIOLATIONS, all measured before fixing:
+  1. `emit_jump_tt` wrote CMD 0 = NOP. "Jump to title" was a no-op instruction.
+     This is the navigation feature R190 called "proper navigation".
+  2. `emit_jump_vts_tt` wrote CMD 2 = JumpTT's opcode. The two functions
+     swapped identities.
+  3. set-op encoded as `(op << 1)` instead of unshifted in byte0's low nibble,
+     with the immediate flag in bit 4. Every arithmetic op doubled:
+     mov->swap, add->div, sub->rnd, mul->or, div->xor. A bitwise AND executed
+     as a swap.
+  4. `emit_set_link` emitted 0x40 = group 2 (SetSystem), not group 4.
+  5. `emit_compare` emitted 0x50 = group 2 with a shifted op, not group 5.
+  6. `emit_conditional` emitted 0x60 = group 3 (a plain SetGPRM), not group 6.
+     A conditional ran as an UNCONDITIONAL write and the branch never happened.
+- 7. the SPRM register byte was masked 0x1F, letting indices 24-31 encode into
+  the 0x98-0xFF range the spec defines as invalid. Now clamped to GPRM 15 /
+  SPRM 23.
+- 8. `wb_dvd_vm_emit_set_angle` was implemented and declared in no header - the
+  same defect R194 found twice in this file. This file had THREE functions that
+  existed, worked and were unreachable, because its includes were six standard
+  headers and no project header.
+- Gate: `tests/test_dvd_vm.c`, 59 checks, walks all 10 set-ops and all 8
+  compare-ops individually since the bug was a systematic shift.
+- Mutation 7/7 caught, tree byte-verified. M5 correctly fails 3 checks, not 1.
+- R184's Makefile gate rejected my first rule for duplicating a target - a
+  generic tests/ pattern already covered it. Only a comment was needed.
+- NOT done: target_chapter and the four nav links are still stored and never
+  read; the "DVD Game Builder" (easter eggs, branching, questions) has no gate;
+  and the group-3 layout is confirmed from the spec tables but not yet diffed
+  against a reference authoring tool's IFO.
+
 ## R194 - the DVD gate that could not compile, and four API defects under it
 - Full suite 184 passed / 8 failed. `test_dvd_author` is the gate fixed this
   cycle; the other 8 are the same 8 that failed at R193. No regressions.

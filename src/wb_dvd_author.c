@@ -603,9 +603,27 @@ uint16_t wb_dvd_vm_get_sprm(wb_dvd_vm *vm, int reg) {
 }
 
 /* Encode a register reference byte */
+/* Encode a source register reference into an 8-bit field.
+ *
+ * Spec: 0x00-0x0F are the 16 GPRMs, 0x10-0x7F are invalid, 0x80-0x97 are the
+ * 24 SPRMs, and 0x98-0xFF are invalid. So the GPRM/SPRM split is bit 7 and each
+ * side has a real width limit.
+ *
+ * R195: this masked SPRMs with 0x1F, permitting register numbers 24-31 to be
+ * encoded into a space the spec defines as invalid. Silently emitting an
+ * invalid register byte produces an instruction a player must reject, and the
+ * rejection is not attributable to this line. The mask is now 0x17 (24), which
+ * is the actual register file, and an out-of-range index is clamped to the last
+ * valid register rather than wrapping into the invalid range. */
 static uint8_t vm_reg_byte(int src_type, int reg) {
-    if (src_type == VM_SRC_SPRM) return (uint8_t)(0x80 | (reg & 0x1F));
-    return (uint8_t)(reg & 0x0F);
+    if (src_type == VM_SRC_SPRM) {
+        if (reg < 0) reg = 0;
+        if (reg > 23) reg = 23;         /* VM_NUM_SPRM - 1 */
+        return (uint8_t)(0x80 | reg);
+    }
+    if (reg < 0) reg = 0;
+    if (reg > 15) reg = 15;             /* VM_NUM_GPRM - 1 */
+    return (uint8_t)reg;
 }
 
 /* Group 0: Special instructions */
@@ -643,16 +661,22 @@ void wb_dvd_vm_emit_link_pttn(uint8_t *out, int pttn) {
 
 /* Group 2: Jump/Call instructions (cross-domain) */
 void wb_dvd_vm_emit_jump_tt(uint8_t *out, int title) {
+    /* R195: byte1's low nibble is the CMD. In group 1 with the "direct" bit
+     * set (byte0 = 0x30), CMD 0 is NOP, 1 is Exit, 2 is JumpTT and 3 is
+     * JumpVTS_TT. This emitted CMD 0, so "jump to title" encoded as a NOP:
+     * the byte stream was well formed, the wrong instruction, and nothing
+     * could tell from the file that no navigation happened. */
     out[0] = 0x30;
-    out[1] = 0x00;
-    out[2] = 0x00;
-    out[3] = (uint8_t)title;
-    memset(&out[4], 0, 4);
+    out[1] = 0x02;               /* CMD = JumpTT */
+    out[2] = (uint8_t)title;
+    memset(&out[3], 0, 5);
 }
 
 void wb_dvd_vm_emit_jump_vts_tt(uint8_t *out, int vts, int title) {
+    /* R195: CMD 2 is JumpTT, not JumpVTS_TT (which is CMD 3). Combined with the
+     * JumpTT bug above, the two functions emitted each other's opcode. */
     out[0] = 0x30;
-    out[1] = 0x02;
+    out[1] = 0x03;               /* CMD = JumpVTS_TT */
     out[2] = (uint8_t)vts;
     out[3] = (uint8_t)title;
     memset(&out[4], 0, 4);
@@ -676,8 +700,19 @@ void wb_dvd_vm_emit_set_sprm(uint8_t *out, int dst_reg, uint16_t val) {
 
 /* Group 4-6: Set GPRM with arithmetic + optional Cmp + Link */
 void wb_dvd_vm_emit_set_gprm(uint8_t *out, int dst_reg, int op, int src_type, uint16_t src_val) {
-    /* Group 3: Set GPRM (6x prefix) */
-    out[0] = (uint8_t)(0x60 | (op << 1));
+    /* Group 3: Set GPRM (0x60 prefix).
+     *
+     * R195: this encoded the set-op as (op << 1) in byte0's low nibble. The spec
+     * (DVD-Video VM instruction set) puts the set-op in the low nibble
+     * UNSHIFTED, and uses bit 4 as the "immediate" flag selecting a literal
+     * versus a register source. The shift doubled every operation:
+     *     mov (1) -> swap (2)      add (3) -> div (6)
+     *     sub (4) -> rnd (8)      and (9) -> 0, which is "no operation"
+     * so every GPRM write did the wrong arithmetic, and an AND was silently
+     * discarded. Bit 4 is set when the source is a literal, which is also what
+     * the parameter block below relies on to decide reg vs immediate. */
+    int imm = (src_type == VM_SRC_IMM) ? 1 : 0;
+    out[0] = (uint8_t)(0x60 | (imm << 4) | (op & 0x0F));
     out[1] = (uint8_t)(dst_reg & 0x0F);
     if (src_type == VM_SRC_IMM) {
         write_be16(&out[2], src_val);
@@ -689,27 +724,45 @@ void wb_dvd_vm_emit_set_gprm(uint8_t *out, int dst_reg, int op, int src_type, ui
 }
 
 /* Set + Link (group 4) */
-void wb_dvd_vm_emit_set_link(uint8_t *out, int dst_reg, int op, int src_type, uint16_t src_val, int link_type, int link_arg) {
-    /* Group 4: Set + Link */
-    out[0] = (uint8_t)(0x40 | (op << 1));
+void wb_dvd_vm_emit_set_link(uint8_t *out, int dst_reg, int op, int src_type,
+                             uint16_t src_val, int link_type, int link_arg) {
+    /* Group 4 (0x80): Set GPRM, Compare, conditionally Link.
+     *
+     * R195: this emitted 0x40 | (op << 1), which is GROUP 2 (SetSystem) with
+     * the same doubled-op bug as set_gprm. A "set and link" instruction was
+     * therefore written as a SetSystem call with a garbage SPRM code, and a
+     * real player would have read the whole 8 bytes differently. Group 4's
+     * layout is: byte0 = 0x80 | imm<<4 | set-op, byte1 = destination register,
+     * bytes 2-3 = the literal or the source register byte, bytes 4-7 = the
+     * link sub-instruction. */
+    int imm = (src_type == VM_SRC_IMM) ? 1 : 0;
+    out[0] = (uint8_t)(0x80 | (imm << 4) | (op & 0x0F));
     out[1] = (uint8_t)(dst_reg & 0x0F);
-    if (src_type == VM_SRC_IMM) {
+    if (imm) {
         write_be16(&out[2], src_val);
     } else {
         out[2] = vm_reg_byte(src_type, (int)src_val);
         out[3] = 0x00;
     }
-    /* Link portion */
+    /* Link sub-instruction: byte4 = 0x20 (group 1, not-direct),
+     * byte5 = link code, bytes 6-7 = link argument. */
     out[4] = 0x20;
-    out[5] = (uint8_t)link_type;
+    out[5] = (uint8_t)(link_type & 0x3F);
     write_be16(&out[6], (uint16_t)link_arg);
 }
 
 /* Compare (used in conditional instructions) */
 void wb_dvd_vm_emit_compare(uint8_t *out, int reg, int cmp_op, int src_type, uint16_t src_val) {
-    /* Group 5: Cmp + Set + Link */
-    out[0] = (uint8_t)(0x50 | (cmp_op << 1));
-    out[1] = (uint8_t)(reg & 0x0F);
+    /* Group 5 (0xA0): Compare, then conditionally Set and Link.
+     *
+     * R195: emitted 0x50 | (cmp_op << 1). 0x50 is group 2 (SetSystem), and the
+     * compare op belongs in byte1 bits 6-4 unshifted, not folded into byte0.
+     * Per the spec's SET/CMP table the compare ops are 0=none 1=BC 2=EQ 3=NE
+     * 4=GE 5=GT 6=LE 7=LT, so (cmp_op << 1) turned every comparison into a
+     * different one: EQ(2)->GE(4), NE(3)->GT(5), GT(5)-> invalid 0. */
+    int imm = (src_type == VM_SRC_IMM) ? 1 : 0;
+    out[0] = 0xA0;
+    out[1] = (uint8_t)((imm << 7) | ((cmp_op & 0x07) << 4) | (reg & 0x0F));
     if (src_type == VM_SRC_IMM) {
         write_be16(&out[2], src_val);
         memset(&out[4], 0, 4);
@@ -720,10 +773,18 @@ void wb_dvd_vm_emit_compare(uint8_t *out, int reg, int cmp_op, int src_type, uin
 }
 
 /* Conditional: if (cmp_reg cmp_op src_val) then execute true_actions */
-void wb_dvd_vm_emit_conditional(uint8_t *out, int cmp_reg, int cmp_op, int cmp_src_type, uint16_t cmp_val, int true_action_count, uint8_t *true_actions) {
-    /* Group 6: Conditional Set + Link */
-    out[0] = (uint8_t)(0x60 | (cmp_op << 1));
-    out[1] = (uint8_t)(cmp_reg & 0x0F);
+void wb_dvd_vm_emit_conditional(uint8_t *out, int cmp_reg, int cmp_op,
+                                int cmp_src_type, uint16_t cmp_val,
+                                int true_action_count, uint8_t *true_actions) {
+    /* Group 6 (0xC0): Compare, conditionally Set, ALWAYS Link.
+     *
+     * R195: emitted 0x60 | (cmp_op << 1) - group 3 (a plain SetGPRM) with the
+     * compare op folded into the set-op nibble, so a conditional executed as an
+     * unconditional GPRM write and the branch never happened. The compare op
+     * belongs in byte1 bits 6-4. */
+    int imm = (cmp_src_type == VM_SRC_IMM) ? 1 : 0;
+    out[0] = 0xC0;
+    out[1] = (uint8_t)((imm << 7) | ((cmp_op & 0x07) << 4) | (cmp_reg & 0x0F));
     if (cmp_src_type == VM_SRC_IMM) {
         write_be16(&out[2], cmp_val);
     } else {

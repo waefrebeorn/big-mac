@@ -243,6 +243,32 @@ static void bake_obj(wb_anim_obj *o, const wb_anim_keyframe *kf) {
 }
 
 /* growable draw-list append helpers */
+/* R198: the depth a vertex will actually be projected at.
+ *
+ * This MUST mirror project_vert() in wb_rast.c, which computes
+ *     Rx:  z1 = y*sin(rx) + z*cos(rx)
+ *     Ry:  z2 = -x*sin(ry) + z1*cos(ry)
+ *     zd = z2 + dist
+ * Fog and LOD were using the raw z, which is only equal to that when the camera
+ * has no rotation. tools/wb_render.c animates ry through a full 2*pi orbit PLUS
+ * a 6.0*sin(t*0.7) term, so |ry| reaches about 12 radians, and the error
+ * -x*sin(ry) reaches 7.8 units across an object only 4 units wide. The error
+ * also changes sign with x, so one object gets a left/right depth split it
+ * should not have: nearer on one side, further on the other, and a different
+ * amount of fog painted on each half.
+ *
+ * Duplicating the two rotation lines here is deliberate. The alternative is a
+ * new rasteriser entry point, and the projection is four lines of trigonometry
+ * that must stay in lockstep with the renderer anyway. A divergence between the
+ * two is exactly what the mutation harness and the R198 gate check for.
+ */
+static float wb_anim_proj_depth(float x, float y, float z,
+                                float rx, float ry, float dist) {
+    float z1 = y * sinf(rx) + z * cosf(rx);
+    float z2 = -x * sinf(ry) + z1 * cosf(ry);
+    return z2 + dist;
+}
+
 static void draw_vert(wb_anim *a, float x, float y, float z, int *n) {
     if (*n >= a->cap_verts) {
         int nc = a->cap_verts ? a->cap_verts*2 : 256;
@@ -400,15 +426,39 @@ for (int i = 0; i < a->nobjs; i++) {
          * (z + cam_dist) and that the fog block now uses, so all three agree:
          * what is drawn, what is fogged, and what is culled are all measured
          * from the camera. */
+        /* Bake the PRIMARY mesh first. The LOD decision needs the object's
+         * true centroid, which is only available after its transform has been
+         * applied to vertices; and the decision must precede choosing which
+         * mesh to bake, or the centroid would describe the LOD rather than the
+         * object. The second bake below re-bakes with the chosen mesh. */
+        wb_anim_obj bake_tmp = *o;
+        bake_obj(&bake_tmp, &kf);
+
+        /* R198: the object's own centroid, rotated exactly as project_vert
+         * does. The transform is already baked into xverts, so the depth is the
+         * mean of its vertices - kf.px/kf.pz/kf.py describe the object's ORIGIN
+         * only, which for any mesh with extent is a different point entirely. */
+        float ox = kf.px, oy = kf.py, oz = kf.pz;
+        if (mv0 > 0) {
+            float sx = 0, sy = 0, sz = 0;
+            for (int v = 0; v < mv0; v++) {
+                sx += bake_tmp.xverts[v].x;
+                sy += bake_tmp.xverts[v].y;
+                sz += bake_tmp.xverts[v].z;
+            }
+            ox = sx / (float)mv0; oy = sy / (float)mv0; oz = sz / (float)mv0;
+        }
+        float obj_depth = wb_anim_proj_depth(ox, oy, oz, cam_rx, cam_ry, cam_dist);
+
         const wb_mesh *draw_mesh = o->mesh;
-        float obj_depth = -kf.pz + cam_dist;
         if (a->lod[i].mesh && obj_depth > a->lod[i].dist
             && wb_mesh_vert_count(a->lod[i].mesh) <= mv0)
             draw_mesh = a->lod[i].mesh;
-        /* bake_obj reads o->mesh, so point it at the mesh that will be drawn */
-        wb_anim_obj bake_tmp = *o;
-        bake_tmp.mesh = (wb_mesh *)draw_mesh;
-        bake_obj(&bake_tmp, &kf);
+        if (draw_mesh != o->mesh) {
+            /* re-bake with the LOD so ITS geometry is what gets transformed */
+            bake_tmp.mesh = (wb_mesh *)draw_mesh;
+            bake_obj(&bake_tmp, &kf);
+        }
         int base = nv;
         int mv = wb_mesh_vert_count(draw_mesh);
         int mt = wb_mesh_tri_count(draw_mesh);
@@ -439,10 +489,18 @@ for (int i = 0; i < a->nobjs; i++) {
                  *
                  * cam_dist is the sampled camera distance, the same value handed
                  * to wb_rast_set_camera a few lines above. */
+                /* R198: rotate the centroid, exactly as project_vert does,
+                 * instead of using the raw world z. */
                 float zc = (bake_tmp.xverts[src_tris[q].v0].z +
                             bake_tmp.xverts[src_tris[q].v1].z +
                             bake_tmp.xverts[src_tris[q].v2].z) / 3.0f;
-                float depth = zc + cam_dist;      /* matches the projection */
+                float xc = (bake_tmp.xverts[src_tris[q].v0].x +
+                            bake_tmp.xverts[src_tris[q].v1].x +
+                            bake_tmp.xverts[src_tris[q].v2].x) / 3.0f;
+                float yc = (bake_tmp.xverts[src_tris[q].v0].y +
+                            bake_tmp.xverts[src_tris[q].v1].y +
+                            bake_tmp.xverts[src_tris[q].v2].y) / 3.0f;
+                float depth = wb_anim_proj_depth(xc, yc, zc, cam_rx, cam_ry, cam_dist);
                 float f = (a->fog_far - depth) / (a->fog_far - a->fog_near);
                 if (f < 0) f = 0; else if (f > 1) f = 1;
                 fr = (uint8_t)(fr * f + a->fog_r * (1 - f));

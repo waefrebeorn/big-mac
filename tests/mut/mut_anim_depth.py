@@ -30,22 +30,22 @@ import sys
 REPO = "/Users/waefrebeorn/Documents/big-mac"
 SRC  = os.path.join(REPO, "src/wb_anim.c")
 
-FOG_DEPTH = "                float depth = zc + cam_dist;      /* matches the projection */"
-LOD_DEPTH = "        float obj_depth = -kf.pz + cam_dist;"
+FOG_DEPTH = "                float depth = wb_anim_proj_depth(xc, yc, zc, cam_rx, cam_ry, cam_dist);"
+LOD_DEPTH = "        float obj_depth = wb_anim_proj_depth(ox, oy, oz, cam_rx, cam_ry, cam_dist);"
 LOD_TEST  = "        if (a->lod[i].mesh && obj_depth > a->lod[i].dist"
 
 MUTANTS = [
-    ("M1 fog drops the camera offset (world-space depth again)",
+    ("M1 fog drops the camera rotation (world-space depth again)",
      FOG_DEPTH,
-     "                float depth = zc;   /* MUTANT: world space */"),
+     "                float depth = zc + cam_dist;   /* MUTANT: no rotation */"),
 
     ("M2 fog applies the camera offset twice",
      FOG_DEPTH,
-     "                float depth = zc + cam_dist + cam_dist;   /* MUTANT */"),
+     "                float depth = wb_anim_proj_depth(xc, yc, zc, cam_rx, cam_ry, cam_dist + cam_dist); /* MUTANT */"),
 
-    ("M3 LOD drops the camera offset (world-space depth again)",
+    ("M3 LOD drops the camera rotation (world-space depth again)",
      LOD_DEPTH,
-     "        float obj_depth = -kf.pz;   /* MUTANT: world space */"),
+     "        float obj_depth = oz + cam_dist;   /* MUTANT: no rotation */"),
 
     ("M4 LOD inverts the comparison",
      LOD_TEST,
@@ -60,6 +60,14 @@ MUTANTS = [
      "                            bake_tmp.xverts[src_tris[q].v1].z +\n"
      "                            bake_tmp.xverts[src_tris[q].v2].z) / 3.0f;",
      "                float zc = bake_tmp.xverts[src_tris[q].v0].z;   /* MUTANT */"),
+
+    ("M7 the projected-depth helper forgets the Ry term",
+     "    float z2 = -x * sinf(ry) + z1 * cosf(ry);",
+     "    float z2 = z1;   /* MUTANT: no Ry */"),
+
+    ("M8 the projected-depth helper forgets the Rx term",
+     "    float z1 = y * sinf(rx) + z * cosf(rx);",
+     "    float z1 = z;   /* MUTANT: no Rx */"),
 ]
 
 def run_gate():

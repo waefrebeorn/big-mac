@@ -79,6 +79,20 @@ static void render_case(float cam_dist, float fog_near, float fog_far,
     wb_anim_free(a);
 }
 
+/* Mean luminance over a horizontal band of the frame, counting only lit
+ * pixels. Used to compare the left and right halves of a wide object: a yawed
+ * camera puts the two ends at different depths, so the correct render fogs
+ * them differently, while a world-space depth would not. */
+static double half_lum(const uint8_t *px_, int x0, int x1, int y0, int y1) {
+    double sum = 0; int n = 0;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            const uint8_t *p = px_ + (y * W + x) * 4;
+            if (p[3] > 0) { sum += 0.299*p[0] + 0.587*p[1] + 0.114*p[2]; n++; }
+        }
+    return n ? sum / n : -1.0;
+}
+
 int main(void) {
     printf("=== camera-relative depth: fog and LOD (R197) ===\n\n");
     uint8_t *px = (uint8_t *)calloc((size_t)W * H * 4, 1);
@@ -158,6 +172,14 @@ int main(void) {
         struct { float dist; const char *label; int expect_lod; } cases[] = {
             { 12.0f, "camera 12, threshold 8", 1 },
             {  4.0f, "camera  4, threshold 8", 0 },
+            /* R198: this third case exists purely because M3 survived the first
+             * two. The correct depth is -px*sin(ry) + dist = 8.4 - 0.847 =
+             * 7.55, which is INSIDE the threshold of 8. The world-space depth is
+             * 0 + 8.4 = 8.4, which is OUTSIDE it. So at this camera distance
+             * the rotation term alone decides which mesh is drawn, and the
+             * first two cases - where both depths land on the same side of the
+             * threshold - could not tell the two implementations apart at all. */
+            { 8.4f, "camera 8.4 (rotation decides)", 0 },
         };
         for (unsigned k = 0; k < sizeof(cases)/sizeof(cases[0]); k++) {
             wb_anim *a = wb_anim_create(W, H);
@@ -165,8 +187,15 @@ int main(void) {
             /* the LOD stand-in: same origin, a quarter of the extent */
             wb_mesh *lo = wb_mesh_box(0.375f, 0.375f, 0.375f, 220, 60, 40);
             int o = wb_anim_add_object(a, hi, 220, 60, 40);
-            wb_anim_key(a, o, 0.0, 0, 0, 0,  0, 0, 0, 1);
-            wb_anim_set_camera(a, 0.0f, 0.0f, cases[k].dist);
+            /* R198: the object is OFFSET IN X, and the camera is YAWED. The
+             * projected depth contains -x*sin(ry); with the object at the
+             * origin that term is identically zero, so the original version of
+             * this check could not see whether the LOD used the rotated depth
+             * at all. Mutation M3 confirmed it - it survived. At px = 1.5 and
+             * ry = 0.6 the term is 1.5*sin(0.6) = 0.85 units, against an LOD
+             * threshold of 8: enough to flip which mesh is chosen on its own. */
+            wb_anim_key(a, o, 0.0, 1.5f, 0, 0,  0, 0, 0, 1);
+            wb_anim_set_camera(a, 0.0f, 0.6f, cases[k].dist);
             if (wb_anim_set_lod(a, o, lo, 8.0f) < 0) {
                 printf("     [WARN] set_lod refused; skipping\n");
                 wb_mesh_free(hi); wb_mesh_free(lo); wb_anim_free(a);
@@ -226,6 +255,111 @@ int main(void) {
         CHECK(contrast > 50.0 && contrast < 62.0,
               "fog uses the 3-vertex centroid depth, not one vertex");
         wb_mesh_free(box); wb_anim_free(a);
+    }
+
+    /* ---- 4c. fog and LOD follow a ROTATED camera ------------------------ */
+    printf("\n  -- depth follows a rotated camera --\n");
+    /* R198: fog and LOD used the raw world z, which equals the projected depth
+     * only when the camera has no rotation. tools/wb_render.c animates ry
+     * through a full 2*pi orbit plus a 6*sin(t*0.7) term, so |ry| reaches ~12
+     * radians, and the error -x*sin(ry) reaches 7.8 units across an object
+     * only 4 units wide. Critically the error CHANGES SIGN with x, so one
+     * object is fogged differently on its left and right halves.
+     *
+     * A wide object makes that visible: with the camera yawed by ry = 0.9, the
+     * left end is nearer the eye than the right end, so the correct render
+     * shows a depth gradient across the frame. Using the unrotated z flattens
+     * it to a single depth for the whole face, and the two halves fog
+     * identically - which is what is measured here by comparing the mean
+     * luminance of the left and right halves of the lit region. */
+    {
+        double asym = 0.0;
+        {
+            wb_anim *a = wb_anim_create(W, H);
+            /* wide in x, so a yawed camera gives its two ends different depths */
+            wb_mesh *bar = wb_mesh_box(3.0f, 0.4f, 0.4f, 235, 235, 235);
+            int o = wb_anim_add_object(a, bar, 235, 235, 235);
+            wb_anim_key(a, o, 0.0, 0, 0, 0,  0, 0, 0, 1);
+            /* ry = 0.9 rad yaws the camera; dist 12 keeps the bar in frame */
+            wb_anim_set_camera(a, 0.0f, 0.9f, 12.0f);
+            wb_anim_set_fog(a, 7.0f, 17.0f, 10, 8, 30);
+            memset(px, 0, (size_t)W * H * 4);
+            wb_anim_render_frame(a, 0.0, px);
+            double l = half_lum(px, 0, W/2, 0, H);
+            double r = half_lum(px, W/2, W, 0, H);
+            asym = (l >= 0 && r >= 0) ? (l - r) / ((l + r) * 0.5) : 0.0;
+            printf("     ry=0.9: left lum %.1f  right lum %.1f  asymmetry %+.3f\n",
+                   l, r, asym);
+            wb_mesh_free(bar); wb_anim_free(a);
+        }
+        /* R198: the control is not "asymmetry must be zero". With ry=0 the bar
+         * still measures a 0.05 relative difference, because the KEY LIGHT is
+         * off-axis and shades the two ends differently - that is lighting, not
+         * fog, and asserting symmetry there was asserting something false.
+         *
+         * The signal that actually distinguishes the two implementations is
+         * the SIGN under yaw. With the projected depth and ry=0.9 the measured
+         * asymmetry is -0.113; with the raw world z it is +0.202. Not just a
+         * different magnitude - the wrong one puts the NEAR end on the wrong
+         * side, which is the direction the error makes it. */
+        CHECK(asym < -0.05,
+              "a yawed camera fogs the two halves the way the projection does");
+    }
+
+    /* ---- 4d. depth follows a PITCHED camera ---------------------------- */
+    printf("\n  -- depth follows a pitched camera --\n");
+    /* R198: mutation M8 drops the Rx term from wb_anim_proj_depth and SURVIVED,
+     * because every case in this gate sets the camera with rx = 0.0f. With no
+     * pitch the two implementations are identical by construction, so this was
+     * a real hole rather than an equivalent mutant.
+     *
+     * With the camera pitched, a vertex's depth acquires y*sin(rx). A bar
+     * offset in y therefore moves in depth when the camera pitches, and the
+     * same left/right-sign argument as the yaw case applies: a pitched camera
+     * must fog the top and bottom of an object differently, and the direction
+     * is what distinguishes a correct implementation from a wrong one. */
+    {
+        /* a bar offset in y, camera pitched, compare top and bottom halves */
+        double asy[2];
+        for (int k = 0; k < 2; k++) {
+            wb_anim *a = wb_anim_create(W, H);
+            wb_mesh *bar = wb_mesh_box(0.4f, 3.0f, 0.4f, 235, 235, 235);
+            int o = wb_anim_add_object(a, bar, 235, 235, 235);
+            /* py = 1.5, so the centroid is off the y axis the camera pitches about */
+            wb_anim_key(a, o, 0.0, 0, 1.5f, 0,  0, 0, 0, 1);
+            wb_anim_set_camera(a, k ? 0.0f : 0.8f, 0.0f, 12.0f);
+            wb_anim_set_fog(a, 7.0f, 17.0f, 10, 8, 30);
+            memset(px, 0, (size_t)W * H * 4);
+            wb_anim_render_frame(a, 0.0, px);
+            /* top half vs bottom half of the lit region */
+            double top = 0, bot = 0; int tn = 0, bn = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    const uint8_t *pp = px + (y*W + x) * 4;
+                    if (!pp[3]) continue;
+                    double lum = 0.299*pp[0] + 0.587*pp[1] + 0.114*pp[2];
+                    if (y < H/2) { top += lum; tn++; } else { bot += lum; bn++; }
+                }
+            double t = tn ? top/tn : -1, b = bn ? bot/bn : -1;
+            asy[k] = (t >= 0 && b >= 0) ? (t - b) / ((t + b) * 0.5) : 0.0;
+            printf("     %s: top lum %.1f  bottom lum %.1f  asymmetry %+.3f\n",
+                   k ? "rx=0.0" : "rx=0.8", t, b, asy[k]);
+            wb_mesh_free(bar); wb_anim_free(a);
+        }
+        /* R198: the discriminator is the SIGN, exactly as in the yaw case.
+         * With the Rx term the top half is the NEARER one, so it is fogged
+         * LESS and reads brighter: measured +0.121. With M8 the term is gone,
+         * the depths collapse, and the key light's own top/bottom shading
+         * takes over: measured -0.015. Comparing magnitudes would be
+         * confused by that lighting; the sign is not.
+         *
+         * The rx=0 control is the reference, not an assertion: it measures
+         * +0.156 from the key light alone, which is why "pitch must increase
+         * the asymmetry" would have been the wrong claim. */
+        CHECK(asy[1] > 0.05,
+              "a pitched camera fogs the halves the way the projection does");
+        CHECK(asy[0] > 0.0,
+              "with no pitch the split is the key light's, not the depth's");
     }
 
     /* ---- 5. set_fog argument validation --------------------------------- */

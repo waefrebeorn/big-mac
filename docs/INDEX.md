@@ -930,6 +930,59 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R198 - fog and LOD ignored the camera ROTATION as well as its distance
+- `docs/R198-rotated-camera-depth.md`
+- R197 fixed both consumers to `z + cam_dist`, which is correct only for an
+  UNROTATED camera. The projection rotates first:
+  `z1 = y*sin(rx)+z*cos(rx)`, `z2 = -x*sin(ry)+z1*cos(ry)`, `zd = z2+dist`.
+- tools/wb_render.c animates ry through a FULL 2*pi orbit plus 6*sin(t*0.7), so
+  |ry| reaches ~12. The error -x*sin(ry) reaches 7.85 units across an object
+  only 4 units wide at ry=3.14.
+- Two properties worse than the raw number: it scales with the vertex's x, so
+  one object gets a left/right depth split it should not have; and it CHANGES
+  SIGN with x, so one end is measured nearer than it is and the other further,
+  in opposite directions.
+- Fixed with wb_anim_proj_depth(), mirroring project_vert exactly. Duplicating
+  two lines of trigonometry is deliberate - a divergence is what M7/M8 catch.
+- A SECOND defect surfaced while restructuring: the LOD needs the object's
+  CENTROID, since kf.px/py/pz describe the ORIGIN. The centroid must be taken
+  AFTER baking the primary mesh (the transform is applied to vertices) and
+  BEFORE choosing the LOD mesh (or the centroid describes the LOD). Both bakes
+  now happen in that order.
+- M3 ("LOD drops the camera rotation") SURVIVED the first run, and the cause was
+  structural rather than a loose threshold: the LOD fixture put the object AT THE
+  ORIGIN, so its centroid was (0,0,0) and the -x*sin(ry) term was identically
+  zero. No threshold could have caught it. Fixed by offsetting the object to
+  px=1.5 with ry=0.6, and by adding a camera distance where the rotation term
+  ALONE decides: at dist=8.4 the correct depth is 7.55 (inside the threshold of
+  8, full mesh, 70.49% lit) and the world-space depth is 8.40 (outside it, LOD
+  mesh, 6.46% lit). The original dist=12 and dist=4 cases put both depths on the
+  SAME side, which is why M3 walked through.
+- M8 (the helper drops its Rx term) ALSO survived, same structural cause: every
+  case set the camera with rx=0.0f, so y*sin(rx) was identically zero and no
+  threshold could catch it. Fixed with a bar offset in y (py=1.5) and a camera
+  pitched to rx=0.8: correct +0.121, M8 -0.015, control rx=0 +0.156. The sign
+  is the discriminator again. The un-pitched control shows MORE asymmetry than
+  the pitched case - the key light's contribution runs opposite to the depth's -
+  so a magnitude comparison would have been wrong, and "pitch must increase the
+  asymmetry" would have been false. The control is a reference, not an assertion.
+- Full suite 186 passed / 7 failed - the same 7 as R197. No regressions.
+- Mutation 8/8 caught, tree byte-verified.
+- Gate: test_anim_depth 17 checks. The rotation check uses a wide bar
+  (half-extent 3.0) and ry=0.9, comparing mean luminance of the left and right
+  halves: projected depth gives asymmetry -0.113, world z gives +0.202. THE
+  SIGN FLIPS - the wrong implementation puts the near end on the wrong side.
+  A check for "asymmetry is non-zero" would pass both; the sign does not.
+- AN ASSERTION RETRACTED: the first version required the two halves to be
+  SYMMETRIC with ry=0 and failed at 0.05. The code was right - the key light is
+  off-axis, so a bar's ends are shaded differently. That is lighting, not fog.
+  The control was removed and the sign check kept.
+- Mutation extended to 8, adding M7 (helper drops the Ry term) and M8 (drops
+  the Rx term), which is the payoff of mirroring rather than abstracting.
+- NOT done: wb_render.c's fog band is still in the wrong space; the LOD decides
+  by centroid, so a large object straddling the threshold is judged by its
+  middle (reasonable, now documented); camera roll is still hard-coded 0.
+
 ## R197 - fog and LOD measured depth from the world, not the camera
 - `docs/R197-fog-lod-world-space-depth.md`
 - R196 made the camera live, which turned `cam_dist` from a dead local into a

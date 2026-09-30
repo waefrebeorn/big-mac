@@ -1244,6 +1244,13 @@ test_dvd_author: build/wb_test_dvd_author
 # it. It is called out here only because the DVD VM encoder gate was the first
 # one added after the pattern was introduced, and it verifies that the pattern
 # still reaches a test that lives in tests/ and needs only wb_dvd_author.o.
+# R197: fog and LOD must measure depth from the camera, not the world origin.
+build/wb_test_anim_depth: build/tools/test_anim_depth.o build/src/wb_anim.o build/src/wb_mesh.o build/src/wb_rast.o
+	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
+
+test_anim_depth: build/wb_test_anim_depth
+	./build/wb_test_anim_depth
+
 build/wb_test_dvd_vm: tests/test_dvd_vm.c $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $< $(filter %.o,$^) $(LIBS)
 

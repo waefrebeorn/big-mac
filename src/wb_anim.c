@@ -376,29 +376,74 @@ for (int i = 0; i < a->nobjs; i++) {
             sample_obj(&a->objs[o->parent], t, &pkf);
             kf.px += pkf.px; kf.py += pkf.py; kf.pz += pkf.pz;
         }
-        bake_obj(o, &kf);
+        /* R197: bake_obj transforms o->mesh into o->xverts, so the vertex
+         * buffer that draw_vert() copies from always belongs to the PRIMARY
+         * mesh. The LOD selection below then chose a different mesh for its
+         * TRIANGLES, while the vertices still came from the primary one, and
+         * the vertex loop indexed them with the LOD's vertex count. The LOD
+         * mesh's own geometry was never transformed at all: choosing an LOD
+         * changed the triangle list and the vertex count, and nothing else.
+         *
+         * Fixed by baking the mesh that is actually going to be drawn. bake_obj
+         * takes the mesh from o->mesh, so the LOD is selected BEFORE the bake
+         * and the bake is pointed at the chosen mesh. */
         int mv0 = wb_mesh_vert_count(o->mesh);
-        /* G-SF025: swap in the LOD mesh beyond the distance threshold.
-         * kf.pz is the baked view-space depth (camera looks down -z). */
+        /* G-SF025, corrected in R197: swap in the LOD mesh beyond the
+         * distance threshold.
+         *
+         * The test was `-kf.pz > dist`, which is the object's own sampled pz
+         * measured from the WORLD ORIGIN, not its distance from the eye. The
+         * comment claimed "view-space depth" but the camera distance was not in
+         * the expression at all, so a keyframed dolly could not change which
+         * level of detail was chosen - the one thing a distance threshold is
+         * for. The depth is now the same quantity the rasteriser projects with
+         * (z + cam_dist) and that the fog block now uses, so all three agree:
+         * what is drawn, what is fogged, and what is culled are all measured
+         * from the camera. */
         const wb_mesh *draw_mesh = o->mesh;
-        if (a->lod[i].mesh && -kf.pz > a->lod[i].dist
+        float obj_depth = -kf.pz + cam_dist;
+        if (a->lod[i].mesh && obj_depth > a->lod[i].dist
             && wb_mesh_vert_count(a->lod[i].mesh) <= mv0)
             draw_mesh = a->lod[i].mesh;
+        /* bake_obj reads o->mesh, so point it at the mesh that will be drawn */
+        wb_anim_obj bake_tmp = *o;
+        bake_tmp.mesh = (wb_mesh *)draw_mesh;
+        bake_obj(&bake_tmp, &kf);
         int base = nv;
         int mv = wb_mesh_vert_count(draw_mesh);
         int mt = wb_mesh_tri_count(draw_mesh);
         const wb_rast_tri *src_tris = wb_mesh_tri_src(draw_mesh);
         for (int v = 0; v < mv; v++)
-            draw_vert(a, o->xverts[v].x, o->xverts[v].y, o->xverts[v].z, &nv);
+            draw_vert(a, bake_tmp.xverts[v].x, bake_tmp.xverts[v].y,
+                      bake_tmp.xverts[v].z, &nv);
         for (int q = 0; q < mt; q++) {
             uint8_t fr = o->r, fg = o->g, fb = o->b;
             if (a->fog_on) {
-                /* G-SF017: fade by centroid depth (camera looks down -z;
-                 * xverts z is world z) */
-                float zc = (o->xverts[src_tris[q].v0].z +
-                            o->xverts[src_tris[q].v1].z +
-                            o->xverts[src_tris[q].v2].z) / 3.0f;
-                float f = (a->fog_far - zc) / (a->fog_far - a->fog_near);
+                /* G-SF017, corrected in R197: fade by centroid depth.
+                 *
+                 * The depth must be the same quantity the rasteriser projects
+                 * with, which is `z + camera_distance` (see project_vert in
+                 * wb_rast.c: `float zd = z2 + r->dist`). Using the raw world z
+                 * compares a view-space fog band against a world-space point.
+                 *
+                 * Measured consequence in tools/wb_render.c, the only caller
+                 * that sets fog: camera dist = 26.0, fog_near = -25,
+                 * fog_far = -100, and the rings sit at z = -0.12. World-space,
+                 * f = (-100 + 0.12) / (-100 + 25) = 1.33, clamped to 1.0 - the
+                 * fog was INERT, every frame drawn perfectly unfogged. In
+                 * camera space the same rings are at depth 25.88, and a band
+                 * of -25..-100 is behind the camera, so those numbers are
+                 * themselves in the wrong space; what matters here is that the
+                 * two sides now agree, and a caller can express "fog starts at
+                 * depth 10" and have it mean that.
+                 *
+                 * cam_dist is the sampled camera distance, the same value handed
+                 * to wb_rast_set_camera a few lines above. */
+                float zc = (bake_tmp.xverts[src_tris[q].v0].z +
+                            bake_tmp.xverts[src_tris[q].v1].z +
+                            bake_tmp.xverts[src_tris[q].v2].z) / 3.0f;
+                float depth = zc + cam_dist;      /* matches the projection */
+                float f = (a->fog_far - depth) / (a->fog_far - a->fog_near);
                 if (f < 0) f = 0; else if (f > 1) f = 1;
                 fr = (uint8_t)(fr * f + a->fog_r * (1 - f));
                 fg = (uint8_t)(fg * f + a->fog_g * (1 - f));

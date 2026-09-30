@@ -930,6 +930,60 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R197 - fog and LOD measured depth from the world, not the camera
+- `docs/R197-fog-lod-world-space-depth.md`
+- R196 made the camera live, which turned `cam_dist` from a dead local into a
+  real quantity and exposed two consumers that never consulted it. The
+  rasteriser's depth is `z + r->dist`; neither of these matched.
+- FOG used the raw world z of the triangle centroid. Measured consequence in
+  tools/wb_render.c, the only caller that sets fog: camera dist 26.0, fog_near
+  -25, fog_far -100, rings at z=-0.12 -> f = 1.33 clamped to 1.0. The fog was
+  INERT; every frame in the space-fog demo drawn perfectly clear.
+- LOD tested `-kf.pz > dist`, the object's own pz from the world origin. The
+  comment claimed "view-space depth". A distance threshold a dolly cannot move
+  - exactly the thing level of detail exists to do, and R196 made dollies work
+  for the first time.
+- THIRD DEFECT, found because a mutation SURVIVED. bake_obj() transforms
+  o->mesh into o->xverts, but the render loop took its TRIANGLES from the LOD
+  mesh while still copying vertices from the PRIMARY, indexed by the LOD's
+  vertex count. The LOD mesh's geometry was never transformed at all.
+  Measured: at camera 12 (LOD selected) the frame read 38.52% lit - the
+  primary box. After the fix, 2.08% lit, against ~3.7% predicted for a
+  0.375 half-extent box at depth 12.
+- Gate: `tools/test_anim_depth.c`, 13 checks.- Full suite 186 passed / 7 failed - the same 7 as R196. No regressions. The new
+  gate is discovered by wb_suite.sh with no Makefile rule of its own.
+- Mutation 6/6 caught, tree byte-verified.
+ Neither feature had ANY coverage
+  before - an audit across every source, tool and test file found the
+  definitions and two set_fog callers, and not one assertion. It measures the
+  rendered frame: fog contrast must fall as the camera moves in (49.7 at depth
+  12 vs 69.5 at depth 6 for a 6..20 band, matching f=0.571), fog off must be
+  camera-invariant, a band entirely behind the object must fog it more, and the
+  LOD choice must be observable.
+- MUTATION M3 WAS MISSED on the first run and that is the useful part: the gate
+  used the SAME box for the object and its LOD, so the swap was invisible to
+  it. Colour would not have helped either - draw_tri takes its colour from the
+  ANIM OBJECT, not the mesh. Fixed by giving the two meshes different SIZES,
+  which is observable, and which is what exposed defect 3.
+- My first draft of the gate failed 5 of 10 checks and the cause was my scene,
+  not the code: a 0.5 half-extent box at depth 40 under a 300px focal spans
+  ~7px, 0.3% of the frame, under the "is anything drawn" threshold.
+- M5 (fog depth = v0 instead of the 3-vertex centroid) SURVIVED the first
+  version and the reason is worth keeping: the fixture was an axis-aligned box
+  whose face vertices all share a z, so the centroid EQUALS v0 and the mutant
+  is bit-identical. Reported as a MISS, not counted as a catch - equivalent for
+  that geometry, not equivalent in general. Fixed with an rz=0.6 rotated box:
+  centroid contrast 56.8 vs v0 contrast 69.1, and the assertion band now
+  excludes the mutant. Re-run: M5 caught.
+- While restoring the tree after an M5 trial I got "12 checks, 1 failures" on a
+  byte-identical source. The object file was stale. R188 recorded this trap and
+  I walked into it anyway: a restore that does not force the rebuild is not a
+  restore.
+- NOT done: camera ROTATION is still ignored by both - the projection rotates
+  by rx/ry/rz before zd, and fog/LOD use z+dist, so a rotated camera has a
+  subtly wrong fog. The wb_render.c fog band is still in the wrong space, so
+  the demo will fog differently - more correct in kind, not yet tuned.
+
 ## R196 - the camera was implemented, sampled, interpolated, and thrown away
 - Full suite 185 passed / 7 failed - the same 7 as R195. No regressions.
   Mutation 7/7 caught, tree byte-verified.

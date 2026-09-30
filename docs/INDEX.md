@@ -744,3 +744,37 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - New: test_wet_blend_nofork (17/0), test_wet_blend_nofork_asan. Harness at
   tests/mut/mut_wet_blend_nofork.py.
 - 28 gates, 770 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.
+
+## R186 - the slicer, measured before it was fixed
+- `docs/R186-slicer-measured.md`
+- Closes R182's deliberate deferral. A probe replicated the slicer's own 10 ms RMS windows
+  and printed the energy distribution on real library samples BEFORE any threshold was
+  changed. R182 refused to guess; that call held for four cycles.
+- THE MEASUREMENT OVERTURNED THE ASSUMPTION. Two samples, two different failures:
+  sl_1 (34% of windows clear median*2 - detection fine, defect elsewhere) and sl_3
+  (max=0.038 vs median*2=0.048, so 0 of 74 windows ever qualify). A median*2 rule that
+  can only be RAISED can never detect uniformly-loud material, which is most of a sample
+  library. The threshold was only the cause on half the input.
+- Three fixes: (1) threshold now the top decile of the measured distribution, with
+  --threshold still a floor; (2) --min-gap is the shortest silence SEPARATING two
+  segments - the old code measured the silent run then emitted start..i, so a long pause
+  produced ONE long segment mostly full of silence, and never advanced past the silence;
+  (3) an O(n^2) bubble sort replaced with qsort - a 10-minute track is 1.8e9 comparisons.
+- Result on real library material: 3 of 3 segments written, was zero files + header-only
+  index + exit 0.
+- New hermetic gate tools/test_sample_slice.c (synthesized fixtures, 12/0).
+- THE FIXTURE WAS WRONG THREE TIMES BEFORE THE SLICER WAS: an invented RIFF size; the
+  fmt chunk's five fields written as four-byte ints; and NO fmt chunk size field at all,
+  so the reader read the first four payload bytes as the size (65537). R182's shared
+  reader refused three malformed files and was correct every time. The assumption that
+  "the gate must be wrong" was mine, and it was wrong three times before hex-dumping
+  the bytes instead of reasoning about them.
+- M1 (threshold) caught immediately. M2 SURVIVED the first gate: it keeps the file COUNT
+  at 2 and only stretches the first segment across the silence (0.020-0.280s becomes
+  0.020-0.520s). A count is a summary; the defect changed a coordinate. The gate now
+  reads the index and checks boundaries.
+- Mutation 2/2 behavioural caught - GATE IS LOAD-BEARING. M3/M4 survive and are honestly
+  scored as equivalence-class survivors: neither changes the segments produced, and both
+  are performance-only. Not rounded into the score.
+- Temporary probe removed before commit (R167 precedent). Harness at tests/mut/mut_sample_slice.py.
+- 29 gates, 785 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.

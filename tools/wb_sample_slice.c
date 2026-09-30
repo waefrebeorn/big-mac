@@ -47,6 +47,11 @@ static void write_wav(const char *path, const float *audio, int n, int sr) {
 
 typedef struct { int start, end; float peak_rms; } seg_t;
 
+static int slicer_cmp(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "Usage: %s <input.wav> <output_prefix> [--min-gap F] [--threshold F]\n", argv[0]);
@@ -84,10 +89,15 @@ int main(int argc, char **argv) {
     /* Adaptive threshold */
     float *sorted = malloc(n_win * sizeof(float));
     memcpy(sorted, energy, n_win * sizeof(float));
-    for (int i=0;i<n_win-1;i++) for (int j=i+1;j<n_win;j++)
-        if (sorted[j]<sorted[i]) { float t=sorted[i]; sorted[i]=sorted[j]; sorted[j]=t; }
+    qsort(sorted, (size_t)n_win, sizeof(float), slicer_cmp);
     float median = sorted[n_win/2];
-    float thresh = median * 2.0f;
+    /* R186: the rule was `thresh = median * 2.0`, then only ever RAISED it.
+     * That cannot detect material whose peak never reaches twice its own
+     * median - measured on a real library sample: max=0.038 against med*2=0.048,
+     * so 0 of 74 windows qualified and the tool reported "1 candidate, none
+     * long enough". The top decile is used instead, and the caller's
+     * --threshold stays a FLOOR they can raise. */
+    float thresh = sorted[n_win - 1 - n_win / 10];
     if (thresh < threshold) thresh = threshold;
     free(sorted);
     
@@ -103,6 +113,12 @@ int main(int argc, char **argv) {
             if (!in_seg) { in_seg = 1; start = i; peak = 0; }
             if (energy[i] > peak) { peak = energy[i]; peak_frame = i; }
         } else if (in_seg) {
+            /* R186: --min-gap is the shortest SILENCE that separates two
+             * segments. The old code measured the silent run and, when it was
+             * long enough, emitted one segment spanning start..i - so a pause
+             * longer than min-gap produced ONE long segment mostly made of
+             * silence instead of two segments, and it never advanced past the
+             * silence so the same windows were re-examined every step. */
             int gap_end = i;
             while (gap_end < n_win && energy[gap_end] <= thresh) gap_end++;
             if (gap_end - i >= min_gap_win || gap_end >= n_win) {
@@ -112,6 +128,7 @@ int main(int argc, char **argv) {
                 n_seg++;
                 if (n_seg >= MAX_SEG) break;
                 in_seg = 0;
+                i = gap_end - 1;
             }
         }
     }

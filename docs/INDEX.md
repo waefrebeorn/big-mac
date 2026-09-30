@@ -930,6 +930,79 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R204 - the stem separator was discarding 99.5% of the vocals
+- Full suite 176 passed / 4 failed. test_stem_split fixed.
+- test_cloud appeared as a NEW failure in this run. It is NOT a regression and
+  NOT a logic bug: it passes 12/12 standalone, 12/12 immediately after
+  test_cloud_collab (its neighbour in suite order), and 10/10 in a repeat loop,
+  with $HOME/bigmac_cloud empty afterwards because the test cleans up. The
+  suite reported FAIL with no [FAIL] line - the same signature as R202's
+  test_launchpad_mk2 transient. Consistent with a load-dependent transient on
+  a 2-core machine; ONE sample of that is not a diagnosis, and it is recorded
+  as unexplained rather than fixed.
+- `docs/R204-stem-split-vocals-discarded.md` | `tests/mut/mut_stem_split.py`
+- The symptom was two thresholds on the same value, one passing and one
+  failing: PASS rms_v > 0.001, FAIL rms_v > 0.002. That is a MEASUREMENT, not
+  a defect report, so the first move was to print the value against the source.
+- THE MEASUREMENT: fixture is 60Hz bass @0.5 + 440Hz vocal @0.3 + noise drums;
+  the vocal's true RMS is 0.3/sqrt(2) = 0.2121.
+      out: rms_v=0.001137 rms_d=0.003967 rms_b=0.750807 rms_o=0.304448
+      src: vocal=0.212133 bass=0.353556 drums=0.030282 mix=0.413427
+  The vocal stem was 0.0011 against a source of 0.2121 - 99.5% OF THE VOCALS
+  DISCARDED - while the bass stem came out at 0.751 from a source of 0.354,
+  i.e. it GAINED energy. The gate's own threshold was part of the problem:
+  >0.002 on a stem whose source is 0.212 sits at 0.5% of source amplitude, so
+  a near-total failure cleared it.
+- DEFECT 1, THE HIGH-PASS POLE WAS THE FEEDFORWARD GAIN. The correct one-pole
+  high-pass separates two coefficients - pole = exp(-2*pi*fc/fs) and
+  b = 1 - pole, y[n] = pole*y[n-1] + b*(x[n]-x[n-1]). The code used
+  1-exp(...) for BOTH, so the recurrence pole was 0.0211 and the cutoff
+  computes to -ln(0.0211)*44100/2pi = 27,067 Hz, not 150 Hz. It is a high-pass
+  with almost no feedforward gain, and for a smooth sine its output is just
+  b*(difference of input) - nearly nothing. The SAME mistake was in the vocal
+  band-pass, which is why the vocal stem was empty. The low-pass already had it
+  right, which is exactly why the bass came out LOUD rather than silent - a
+  useful clue that the bug was specific to the high-pass form.
+  After the fix: rms_v 0.0011 -> 0.0287.
+- DEFECT 2, ONE POLE CANNOT SEPARATE. The fixed filter produced output but did
+  not separate: vocal stem 60Hz 0.016577 / 440Hz 0.036898 = ratio 2.2. A
+  one-pole rolls off at 6 dB/octave and 60Hz is only two octaves below a 250Hz
+  corner - about 12dB, a 4x tilt, not a band. Isolating the tones: the 60Hz bass
+  passed the vocal band at 0.8% of amplitude and the 440Hz vocal at 3.1% - both
+  destroyed, ratio only 2.2:1 because the filter barely works on either.
+  Cascading more one-poles DOES raise the ratio (1.9 / 6.0 / 19.1 at one, two,
+  three poles) but destroys vocal level with it - not a trade worth making.
+  The fix is ROLLOFF, not more poles: a second-order high-pass gives 12dB/oct.
+  An RBJ biquad at 250Hz passes 95.1% of a 440Hz vocal and rejects 94.3% of a
+  60Hz bass. Measured after: vocal stem ratio 13.5, bass stem 7.2.
+      vocal stem RMS: 0.0011 -> 0.0287 -> 0.7615
+  The vocal stem is now the LOUDEST of the four, which is what a track with a
+  vocal should produce.
+- An assertion that was measuring nothing: every check was an amplitude floor,
+  which cannot tell a working separator from one dumping the same signal into
+  every stem. Added Goertzel probes at the fixture's own 60Hz and 440Hz tones -
+  and the bass separated at 7.2:1 while the vocal managed only 2.2:1, which is
+  what exposed defect 2 as INSUFFICIENT SEPARATION rather than NO OUTPUT.
+- MUTATION FOUND A SURVIVOR, AND IT WAS THE DEFECT I HAD JUST FIXED. First run
+  5/6: M1 (reverting the high-pass pole fix) SURVIVED at 12/0. Investigating
+  rather than accepting it - the drums stem's RMS is 0.0136 correct and 0.0040
+  broken, a 3.4x difference plainly visible. The gate's only drums assertion was
+  rms_d > 0.001, which the BROKEN filter cleared. The bound is now > 0.008: 2x
+  above the broken value, 40% below the correct one. M1 is caught at 11/12.
+  This is the second time in three cycles that a survivor turned out to be the
+  MEASUREMENT INSTRUMENT rather than the product, and both times the fix was to
+  the assertion, backed by a measured value.
+- NOT done: the makeup gains are unprincipled - vocal driven at x4 and bass at
+  x2.5 with a hard clamp to +-1.0, so the vocal stem is CLIPPING on this
+  fixture (measured 440Hz magnitude 1.07, above the clamp) and nothing catches
+  it. There is no real energy-conservation check; sum_stems > rms_mix*0.5 is a
+  loose lower bound and "other" is a subtraction with hand-chosen 0.2 factors
+  rather than a residual. The separator is still four fixed filters - no HPSS,
+  despite the file header claiming "HPSS -> harmonic/percussive split" - so it
+  cannot separate two instruments in the same register. drums and other have
+  amplitude checks only. The suite's remaining THREE failures are still
+  unmeasured: test_autoreframe, test_sampler_inst, test_youtube_upload.
+
 ## R203 - two "failing gates" that were not gates
 - Full suite 176 passed / 4 failed, down from 6. No regressions.
 - Mutation 6/6, tree byte-verified.

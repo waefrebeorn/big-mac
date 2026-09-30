@@ -22,6 +22,11 @@
 #include <math.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <spawn.h>
 #include "wbus/wbus_tts.h"
 #include "wbus/wb_internal.h"   /* wb_wav_write_pcm16 / wb_wav_read_pcm16 */
 
@@ -133,20 +138,26 @@ static int wb_tts_ensure_voice(const char *model_path) {
 /* Synthesize text -> output WAV (16-bit PCM) via the vendored Piper engine. */
 static int synth_to_wav(wb_tts *t, const char *text, const char *wav_path) {
     const char *root = engine_root();
-    char bin[1024], model[1024], libdir[1024], datadir[1024], textfile[1024], cmd[4096];
+    char bin[1024], model[1024], libdir[1024], datadir[1024], textfile[1024];
 
     snprintf(bin,    sizeof(bin),    "%s/piper", root);
     snprintf(model,  sizeof(model),  "%s/" WB_TTS_VOICE, root);
     snprintf(libdir, sizeof(libdir), "%s/lib", root);
     snprintf(datadir,sizeof(datadir),"%s/share/espeak-ng-data", root);
 
-    /* Put the engine's library paths into the REAL environment. macOS SIP
-     * strips DYLD_* vars when they are set *inside* a system() command string,
-     * but honors them when inherited from the process environment — so we
-     * setenv() them here (the child via system() inherits our environ). */
-    setenv("DYLD_LIBRARY_PATH", libdir, 1);
-    setenv("ESPEAK_DATA_PATH", datadir, 1);
-    setenv("DYLD_FALLBACK_LIBRARY_PATH", libdir, 1);
+    /* R189: the environment for the child is passed EXPLICITLY at spawn time.
+     *
+     * The old code called setenv() and then system(). That does not work, and
+     * the comment above it blamed SIP for it, which was the wrong diagnosis:
+     * dyld resolves DYLD_* when a process image is loaded, and the shell that
+     * system() launches re-execs the target binary, so the variables set in
+     * the parent are not in the image's initial environment. Measured both
+     * ways: setenv()+system() -> "dyld: Library not loaded:
+     * @rpath/libespeak-ng.1.dylib" and SIGABRT (134); execve() with the
+     * variables in the envp array -> piper runs and writes audio.
+     *
+     * posix_spawn takes that envp directly, so there is no shell in the path
+     * and no dependency on how the parent's environment is treated. */
 
     /* ensure the (large) voice model is present; fetch once if not */
     if (wb_tts_ensure_voice(model) != 0) return -1;
@@ -158,15 +169,72 @@ static int synth_to_wav(wb_tts *t, const char *text, const char *wav_path) {
     /* Piper command. Library paths are in the environment (above), not in the
      * command string, so SIP can't strip them. --noise_scale 0 --noise_w 0
      * make VITS deterministic. */
-    snprintf(cmd, sizeof(cmd),
-             "cat '%s' | '%s' --model '%s' --output_file '%s' "
-             "--length-scale %.3f --noise_scale 0 --noise_w 0 >/dev/null 2>&1",
-             textfile, bin, model, wav_path,
+    /* Piper's flags are SPACE-separated and UNDERSCOORED: "--length_scale 2.0".
+     * Measured, because the wrong forms are accepted and silently ignored -
+     * "--length-scale=2.0" and "--length_scale=2.0" both produce byte-identical
+     * 2.4059 s output for 1.0, 0.5 and 2.0, so a caller using the wrong form
+     * gets correct-looking audio at the wrong speed and no error at all.
+     *   --length_scale 1.000 -> 2.406 s
+     *   --length_scale 0.500 -> 1.524 s
+     *   --length_scale 2.000 -> 4.136 s
+     * The rate is a SPEED multiplier, so length_scale is its reciprocal. */
+    char lenval[32];
+    snprintf(lenval, sizeof(lenval), "%.3f",
              (t->rate > 0.01f) ? 1.0f / t->rate : 1.0f);
 
-    int rc = wb_tts_run_cmd(cmd, "piper tts");
+    /* Piper reads the text on stdin, so the file is opened as fd 0. */
+    int in = open(textfile, O_RDONLY);
+    if (in < 0) { remove(textfile); return -1; }
+    int devnull = open("/dev/null", O_WRONLY);
+    if (devnull < 0) { close(in); remove(textfile); return -1; }
+
+    char *argv[] = { bin, (char *)"--model", model,
+                     (char *)"--output_file", wav_path,
+                     (char *)"--length_scale", lenval,
+                     (char *)"--noise_scale", (char *)"0",
+                     (char *)"--noise_w", (char *)"0", NULL };
+
+    char e1[1200], e2[1200], e3[1200];
+    snprintf(e1, sizeof(e1), "DYLD_LIBRARY_PATH=%s", libdir);
+    snprintf(e2, sizeof(e2), "DYLD_FALLBACK_LIBRARY_PATH=%s", libdir);
+    snprintf(e3, sizeof(e3), "ESPEAK_DATA_PATH=%s", datadir);
+    char *envp[] = { e1, e2, e3, NULL };
+
+    /* file actions: stdin = the text file, stdout+stderr = /dev/null.
+     * posix_spawn_dup2 does NOT close the originals, so close() after. */
+    posix_spawn_file_actions_t fa;
+    int rc = posix_spawn_file_actions_init(&fa);
+    if (rc == 0) rc = posix_spawn_file_actions_adddup2(&fa, in, STDIN_FILENO);
+    if (rc == 0) rc = posix_spawn_file_actions_adddup2(&fa, devnull, STDOUT_FILENO);
+    if (rc == 0) rc = posix_spawn_file_actions_adddup2(&fa, devnull, STDERR_FILENO);
+    if (rc != 0) {
+        posix_spawn_file_actions_destroy(&fa);
+        fprintf(stderr, "wb_tts: file actions failed: %s\n", strerror(rc));
+        close(in); close(devnull); remove(textfile);
+        return -1;
+    }
+
+    pid_t pid = 0;
+    rc = posix_spawn(&pid, bin, &fa, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) {
+        fprintf(stderr, "wb_tts: posix_spawn(%s) failed: %s\n", bin, strerror(rc));
+        close(in); close(devnull); remove(textfile);
+        return -1;
+    }
+    close(in); close(devnull);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
     remove(textfile);
-    return rc;
+
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        if (WIFSIGNALED(status))
+            fprintf(stderr, "wb_tts: piper killed by signal %d\n", WTERMSIG(status));
+        else
+            fprintf(stderr, "wb_tts: piper failed (exit %d)\n", WEXITSTATUS(status));
+        return -1;
+    }
+    return 0;
 }
 
 int wb_tts_speak_wav(wb_tts *t, const char *text, const char *wav_path) {

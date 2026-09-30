@@ -853,3 +853,33 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   (DVD_VIDEO_NTSC undeclared), test_mv, test_export_mv (need /tmp/mv_script.txt),
   test_autoreframe 6/7, test_lottie 6/7, test_sampler_inst 34/35, test_stem_split 8/9,
   test_youtube_upload 6/8.
+
+## R189 - TTS had never spoken, and its speed control was a no-op
+- `docs/R189-tts-never-spoke.md`
+- test_tts was 14 checks / 6 failures. The vendored Piper engine was crashing with SIGABRT
+  (exit 134), not failing quietly.
+- DEFECT 1, the environment never reached the child. The binary's rpaths point at
+  /tmp/piper-2023.11.14-2/build/*/lib (a build machine's temp dir); everything is vendored
+  correctly at third_party/piper/lib. The code did setenv("DYLD_LIBRARY_PATH") then system(),
+  and the comment blamed SIP. THAT DIAGNOSIS WAS WRONG. Measured with a minimal C probe:
+  setenv()+system() -> "dyld: Library not loaded: @rpath/libespeak-ng.1.dylib" + SIGABRT;
+  execve() with the vars in envp -> works. dyld resolves DYLD_* at image load, and system()
+  launches a shell that re-execs the target. Fixed with posix_spawn taking envp directly, so
+  there is no shell in the path.
+- DEFECT 2, the rate flags were silently ignored - THE ONE THAT WOULD HAVE SURVIVED A CASUAL
+  FIX. Piper's flags are space-separated and UNDERSCORED: `--length_scale 2.0`. The code passed
+  `--length-scale=%.3f`, and piper ACCEPTS the wrong form and ignores it: measured, 1.0 / 0.667 /
+  2.000 all produced byte-identical 2.405896 s output. Correct-looking audio at the wrong speed,
+  no error. Fixing only defect 1 would have taken test_tts from 6 failures to 1, which reads
+  like "one more small thing".
+- Verified end to end through the library: rate 1.00 -> 2.406 s, 1.50 -> 1.953 s, 0.70 ->
+  3.195 s, peak 1.000, bit-identical across runs.
+- Mutation 3/3 in src/wb_tts.c, FIX IS LOAD-BEARING: M1 reverts to setenv+system (caught),
+  M2 hyphen/equals flag form (caught), M3 rate forced to a constant (caught). The gate now
+  distinguishes "the engine starts" from "the engine does what you asked", which the original
+  six failures could not have shown.
+- Harness at tests/mut/mut_tts.py.
+- Full suite: 166 pass / 10 fail of 176 (688s; TTS now runs the real engine 3x per gate, so
+  the suite is honestly slower). Remaining 10: test_anim2, test_autoreframe, test_dvd_author,
+  test_export_mv, test_lottie, test_mastering_pro, test_mv, test_sampler_inst, test_stem_split,
+  test_youtube_upload.

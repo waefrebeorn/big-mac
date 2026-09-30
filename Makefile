@@ -839,8 +839,8 @@ build/wb_test_perf_freeze: build/tools/test_perf_freeze.o $(CORE_OBJS)
 test_perf_freeze: build/wb_test_perf_freeze
 	./build/wb_test_perf_freeze
 
-build/wb_test_perf: build/tools/test_perf.o build/src/wb_perf.o build/src/wb_mesh.o build/src/wb_rast.o
-	$(CC) $(CFLAGS) $(INC) -o $@ $^ -lm
+build/wb_test_perf: build/tools/test_perf.o build/src/wb_perf.o build/src/wb_mesh.o build/src/wb_rast.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_perf: build/wb_test_perf
 	./build/wb_test_perf
@@ -874,7 +874,7 @@ test_cgiexport: build/wb_test_cgiexport
 test_cgi_agi: build/wb_test_cgi_agi
 	./build/wb_test_cgi_agi
 
-build/wb_test_clip_edit: build/tools/test_clip_edit.o build/src/wb_clip_edit.o
+build/wb_test_clip_edit: build/tools/test_clip_edit.o build/src/wb_clip_edit.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_clip_edit: build/wb_test_clip_edit
@@ -1016,8 +1016,14 @@ build/wb_test_drum_rack: tests/test_drum_rack.c build/src/wb_drum_rack.o
 test_drum_rack: build/wb_test_drum_rack
 	./build/wb_test_drum_rack
 
-build/wb_test_macro_rack: tests/test_macro_rack.c build/src/wb_macro_rack.o build/src/wb_synth.o build/src/wb_filter.o build/src/wb_comp.o build/src/wb_delay.o build/src/wb_reverb.o build/src/wb_osc.o build/src/wb_env.o build/src/wb_wav.o build/src/wb_dsp.o
-	$(CC) $(CFLAGS) $(INC) -o $@ tests/test_macro_rack.c build/src/wb_macro_rack.o build/src/wb_synth.o build/src/wb_filter.o build/src/wb_comp.o build/src/wb_delay.o build/src/wb_reverb.o build/src/wb_osc.o build/src/wb_env.o build/src/wb_wav.o build/src/wb_dsp.o -lm
+# R188: was hand-picking objects and missing transitive dependencies
+# (undefined symbols at link). It now builds build/tests_test_macro_rack.o then links the core.
+build/tests_test_macro_rack.o: tests/test_macro_rack.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c tests/test_macro_rack.c -o $@
+
+build/wb_test_macro_rack: build/tests_test_macro_rack.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_macro_rack: build/wb_test_macro_rack
 	./build/wb_test_macro_rack
@@ -1082,14 +1088,26 @@ build/wb_test_spatial_audio: tests/test_spatial_audio.c build/src/wb_spatial_aud
 test_spatial_audio: build/wb_test_spatial_audio
 	./build/wb_test_spatial_audio
 
-build/wb_test_mastering_pro: tests/test_mastering_pro.c build/src/wb_mastering_pro.o build/src/wb_comp.o build/src/wb_lufs.o build/src/wb_true_peak.o build/src/wb_stereo_image.o build/src/wb_filter.o
-	$(CC) $(CFLAGS) $(INC) -o $@ tests/test_mastering_pro.c build/src/wb_mastering_pro.o build/src/wb_comp.o build/src/wb_lufs.o build/src/wb_true_peak.o build/src/wb_stereo_image.o build/src/wb_filter.o -lm
+# R188: was hand-picking objects and missing transitive dependencies
+# (undefined symbols at link). It now builds build/tests_test_mastering_pro.o then links the core.
+build/tests_test_mastering_pro.o: tests/test_mastering_pro.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c tests/test_mastering_pro.c -o $@
+
+build/wb_test_mastering_pro: build/tests_test_mastering_pro.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_mastering_pro: build/wb_test_mastering_pro
 	./build/wb_test_mastering_pro
 
-build/wb_test_master_adv: tests/test_master_adv.c build/src/wb_master_adv.o build/src/wb_comp.o build/src/wb_lufs.o build/src/wb_true_peak.o build/src/wb_stereo_image.o build/src/wb_filter.o
-	$(CC) $(CFLAGS) $(INC) -o $@ tests/test_master_adv.c build/src/wb_master_adv.o build/src/wb_comp.o build/src/wb_lufs.o build/src/wb_true_peak.o build/src/wb_stereo_image.o build/src/wb_filter.o -lm
+# R188: was hand-picking objects and missing transitive dependencies
+# (undefined symbols at link). It now builds build/tests_test_master_adv.o then links the core.
+build/tests_test_master_adv.o: tests/test_master_adv.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c tests/test_master_adv.c -o $@
+
+build/wb_test_master_adv: build/tests_test_master_adv.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_master_adv: build/wb_test_master_adv
 	./build/wb_test_master_adv
@@ -1358,9 +1376,15 @@ test_cloud: build/wb_test_cloud
 	./build/wb_test_cloud
 
 # ---- subtitle translation test (standalone: wb_subtitle_translate + wb_transcript) ----
-build/wb_test_subtitle_translate: tests/test_subtitle_translate.c build/src/wb_subtitle_translate.o build/src/wb_transcript.o
-	$(CC) $(CFLAGS) $(INC) -c tests/test_subtitle_translate.c -o build/test_subtitle_translate.o
-	$(CC) $(CFLAGS) $(INC) -o $@ build/test_subtitle_translate.o build/src/wb_subtitle_translate.o build/src/wb_transcript.o -lm
+# R188: was hand-picking objects and missing transitive dependencies
+# (undefined symbols at link). It now builds build/tests_test_subtitle_translate.o then links the core.
+build/tests_test_subtitle_translate.o: tests/test_subtitle_translate.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INC) -c tests/test_subtitle_translate.c -o $@
+
+build/wb_test_subtitle_translate: build/tests_test_subtitle_translate.o $(CORE_OBJS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_subtitle_translate: build/wb_test_subtitle_translate
 	./build/wb_test_subtitle_translate

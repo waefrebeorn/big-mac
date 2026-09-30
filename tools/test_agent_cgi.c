@@ -47,9 +47,18 @@ int main(void) {
     CHECK(rc == 0, "cgi-render exported a video");
 
     /* verify output exists + has streams */
-    FILE *p = popen("\"" "%s"\" -v quiet "
-                    "-show_entries stream=codec_type "
-                    "-of csv=p=0 /tmp/wb_agent_cgi.mp4", "r");
+    /* R188: this popen() had a malformed command string - it opened with
+     * popen("\"\" "%s"\" -v quiet ...") which is not a C string literal at
+     * all, so the file had never compiled. It is not truncated, only this one
+     * call is broken. The ffmpeg path comes from the R168 toolpath resolver
+     * rather than being baked in. */
+    const char *ff = wb_tool_path("ffprobe");
+    char cmd[1024];
+    snprintf(cmd, sizeof cmd,
+             "%s -v quiet -show_entries stream=codec_type -of csv=p=0 "
+             "/tmp/wb_agent_cgi.mp4 2>/dev/null",
+             ff && *ff ? ff : "ffprobe");
+    FILE *p = popen(cmd, "r");
     char line[64]; int nv = 0;
     while (fgets(line, sizeof line, p))
         if (strncmp(line, "video", 5) == 0) nv++;

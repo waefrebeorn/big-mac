@@ -14,12 +14,34 @@
 
 cd "$(dirname "$0")" || exit 1
 
-GATES="test_ytpmv_beatmap test_ytpmv_join test_ytpmv_audio test_compositor_encode \
-test_samplelib test_toolpath test_video test_video_tools test_video_node \
-test_compositor test_ytpmv_composite test_ytpmv_renderer test_ytp_combo \
-test_captions test_transcript test_export_e2e test_agent test_cgiexport \
-test_voice_polish test_ofx"
+# R188: this list used to be HARDCODED - 24 names, hand-edited each cycle.
+# The Makefile defines 180 test targets, 176 of which run their binary with no
+# arguments at all, so "24 gates, 0 failures" was reporting a hand-maintained
+# subset while 150+ runnable gates were never executed. Gates added late
+# (test_mesh, test_sample_slice, test_makefile_rules) were missed for exactly
+# that reason, and test_mesh turned out to contain a FAILING ASSERTION.
+#
+# The list is now DISCOVERED from the Makefile: every target that runs its own
+# binary bare. Excluded are the two that need an argument (test_clap,
+# test_makefile_rules) and the sanitizer targets, which rebuild the whole tree
+# into /tmp and are not part of a routine run.
+#
+# A gate can no longer be added without being run, nor run without being added.
+discover_gates() {
+    awk '
+        /^test_/          { tgt = $0; sub(/:.*/, "", tgt); run = 0 }
+        /^\t/ && /^test_/ { }
+        tgt ~ /^test_/ && /\.\/build\// {
+            rest = $0
+            sub(/.*\.\/build\//, "", rest)
+            if (rest ~ /^[^ \t]*[ \t]*$/) run = 1
+        }
+        /^$/              { if (run && tgt != "") print tgt; run = 0 }
+        END               { if (run && tgt != "") print tgt }
+    ' Makefile | command grep -v -E 'asan$|test_clap$|test_makefile_rules$'
+}
 
+GATES=$(discover_gates)
 pass=0
 fail=0
 failed_gates=""

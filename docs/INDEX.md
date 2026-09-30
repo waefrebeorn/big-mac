@@ -809,3 +809,34 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - Audit mutation: 3/3 controls (purpose-built flagged, R186-with-reads-removed flagged,
   R186-untouched not flagged). AUDIT IS LOAD-BEARING.
 - 30 gates, 808 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.
+
+## R188 - the suite was reporting 24 out of 176
+- `docs/R188-the-suite-ran-24-of-176.md`
+- CORRECTION TO SEVEN CYCLES OF REPORTING. `wb_suite.sh` held a HARDCODED list of 24 gate
+  names, hand-edited as gates were added. The Makefile defines 180 test targets and 176 run
+  their binary with NO arguments. Every "N gates, 0 failures" claim from R181 on counted a
+  hand-maintained subset; the count crept 24 -> 26 -> 30 as I retyped names, which read as
+  growing coverage. It was the same 24.
+- Measured 176: 158 pass / 18 fail. After this cycle: 164 pass / 12 fail.
+- The 18 fell into three classes, all previously invisible:
+  - 6 LINK failures: 83 of 178 build/wb_test_* rules hand-pick objects instead of linking
+    $(CORE_OBJS), so each omits some transitive dependency. test_perf missed wb_anim_*;
+    test_subtitle_translate missed wb_session_create. All six rewired; five now pass and
+    test_mastering_pro went from NOT BUILDING to running 9/10.
+  - 1 GATE THAT NEVER COMPILED: tools/test_agent_cgi.c had a malformed popen() string
+    (popen("\"\" "%s"\" -v quiet ...") is not a C literal). The file is 112 lines with a
+    complete main - not truncated, one broken call. Now uses wb_tool_path("ffprobe") per R168.
+    Passes 14/0 for the first time.
+  - 3 ASSERTION failures, real defects: test_rast (flat-shade colour wrong AND painter's
+    sort reversed), test_tts (speak produces nothing), test_anim2 (dolly-out does not shrink).
+- wb_suite.sh is not executable (git mode 100644) - so ./wb_suite.sh never ran. Fixed to 755.
+- The suite now DISCOVERS gates from the Makefile via discover_gates(), so a gate cannot be
+  added without being run, nor run without being added. The omission that let test_mesh rot
+  with a red assertion is now structurally impossible.
+- The R183 orphan-recipe trap hit a THIRD time: I updated a rule's prerequisites and left
+  the old recipe body, so test_subtitle_translate still hardcoded three objects while
+  claiming to link the core. R184's gate cannot see it - the recipe is syntactically valid.
+- NOT FIXED: the 12 remaining failures, and the other 77 hand-picked rules that build today.
+  Twelve real defects need their own cycles with their own measurement; changing 77 link
+  lines in one commit makes regressions unbisectable.
+- NEW REALITY: 176 gates, 164 pass, 12 fail, all named. 178 via wb_suite.sh.

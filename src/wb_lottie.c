@@ -68,6 +68,32 @@ static float parse_float(const char *p) {
     return strtof(p, NULL);
 }
 
+/* R199: resolve a Lottie property to its value.
+ *
+ * Every animatable property in the format is an object
+ *     { "a": <0|1>, "k": <value> }
+ * with BOTH keys required, per the published Lottie JSON schema
+ * (lottiefiles.github.io/lottie-docs/lottie.schema.json, $defs.properties.* -
+ * every one of scalar/vector/position/color/bezier/gradient-property
+ * requires "a" and "k", with "a" const 0 or 1 selecting static vs animated).
+ *
+ * parse_layer() was reading these as bare values: find_key(ks,"o") returned
+ * the '{', strtof("{") is 0.0, so every layer got opacity 0 and drew an
+ * invisible rectangle. That is why test_lottie reported rc == 0 and an empty
+ * frame - a successful render of nothing.
+ *
+ * Returns a pointer to the value, whether the caller passed the wrapper or the
+ * bare form, so the existing parse_float / parse_float_array callers work on
+ * both without change.
+ */
+static const char *prop_value(const char *p) {
+    if (!p) return NULL;
+    p = skip_ws(p);
+    if (*p != '{') return p;          /* already a bare value */
+    const char *k = find_key(p, "k");
+    return k ? k : p;                 /* no "k": leave it to the caller to see 0 */
+}
+
 static int parse_int(const char *p) {
     return (int)strtol(p, NULL, 10);
 }
@@ -109,15 +135,36 @@ static void parse_layer(const char *json, const char *layer_start, lottie_layer_
         }
     }
 
-    /* Parse size */
+    /* Parse size.
+     *
+     * R199: each of these is a Lottie property object {"a":..,"k":..}, not a
+     * bare number or array, so every read goes through prop_value() first. The
+     * scale is also a 2-element array [sx, sy] and was being read with
+     * parse_float(s + 1) on the '{' - which is 0.0, so a scaled layer came
+     * out zero-sized as well as invisible.
+     */
     const char *ks = find_key(layer_start, "ks");
     if (ks) {
-        const char *s = find_key(ks, "s"); /* scale */
-        if (s) { layer->transform[0] = layer->transform[3] = parse_float(s + 1) / 100.0f; }
-        const char *o = find_key(ks, "o"); /* opacity */
-        if (o) { layer->opacity = parse_float(o); }
-        const char *p = find_key(ks, "p"); /* position */
-        if (p) { parse_float_array(p, layer->position, 2); }
+        const char *s = find_key(ks, "s"); /* scale: [sx, sy] in percent */
+        if (s) {
+            float sc[2] = { 100.0f, 100.0f };
+            parse_float_array(prop_value(s), sc, 2);
+            layer->transform[0] = sc[0] / 100.0f;
+            layer->transform[3] = sc[1] / 100.0f;
+            /* a scale also sets the layer's drawn extent, which render_frame
+             * uses for draw_rect. */
+            layer->width  = layer->width  * layer->transform[0];
+            layer->height = layer->height * layer->transform[3];
+        }
+        const char *o = find_key(ks, "o"); /* opacity: 0..100 */
+        if (o) {
+            float op = parse_float(prop_value(o));
+            /* the schema has opacity as 0..100 (values/int-boolean and the
+             * scalar-property convention); normalise to 0..1 for draw_rect. */
+            layer->opacity = (op > 1.0f) ? op / 100.0f : op;
+        }
+        const char *pos = find_key(ks, "p"); /* position: [x, y] */
+        if (pos) { parse_float_array(prop_value(pos), layer->position, 2); }
     }
 }
 
@@ -201,13 +248,20 @@ int wb_lottie_load_json(void *ptr, const char *json_str, int json_len) {
     const char *h = find_key(json_str, "h");
     if (h) anim->height = parse_int(h);
 
-    /* Parse layers */
+    /* Parse layers.
+     *
+     * R199: num_layers is reset HERE, after the early return for a document
+     * with no "layers" key. Loading a second document therefore left the
+     * PREVIOUS document's layers in place, so loading an empty animation after
+     * a populated one still drew the old content. The reset has to happen
+     * before anything can return early. */
+    anim->num_layers = 0;
+
     const char *layers = find_key(json_str, "layers");
     if (!layers) return 0;
 
     /* Count and parse each layer (simplified: look for { "ty" ) */
     const char *p = layers;
-    anim->num_layers = 0;
     while ((p = strstr(p, "\"ty\"")) != NULL && anim->num_layers < MAX_LAYERS) {
         /* Find the layer object start */
         const char *layer_start = p;

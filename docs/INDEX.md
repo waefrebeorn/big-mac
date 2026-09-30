@@ -930,6 +930,51 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R199 - the Lottie parser read the wrong file format
+- Full suite 187 passed / 6 failed, down from 7. No regressions.
+- Mutation 5/5 caught, tree byte-verified.
+- `docs/R199-lottie-property-format.md`
+- `test_lottie` had been failing across six cycles unmeasured. Symptom: `rc == 0`
+  PASSES (the render reported success), `nonzero` FAILS. A successful render of
+  nothing.
+- Every animatable Lottie property is an OBJECT {"a":<0|1>,"k":<value>} with
+  BOTH keys required. parse_layer read them as bare values, so:
+  `find_key(ks,"o")` returned the '{', `strtof("{")` = 0.0 -> opacity 0;
+  `parse_float_array` saw '{' not '[' -> returned 0 -> position stayed (0,0);
+  `parse_float(s+1)` on '{' -> 0.0 -> zero-sized layer.
+  Every layer rendered invisible, at the origin, at zero size. draw_rect is
+  fully implemented and render_frame calls it unconditionally - the drawing
+  path was never the problem.
+- Confirmed against the published schema, not from memory:
+  lottiefiles.github.io/lottie-docs/lottie.schema.json, $defs.properties.* -
+  scalar/vector/position/color/bezier/gradient-property ALL declare oneOf with
+  "a" const 0 or 1 and "required": ["a","k"]. The old parser assumed a bare form
+  the schema never emits.
+- Fix: prop_value() accepts either shape and returns a pointer to the value.
+  Two corrections fell out: scale is a 2-element [sx,sy] array in percent (was
+  read with parse_float(s+1), giving ONE value for both axes) and opacity is
+  0-100 not 0-1. Measured: a k:[50,50] scale now draws a 51x51 bounding box.
+- SECOND DEFECT, found by the rewritten gate: load_json reset num_layers AFTER
+  the early return for a document with no "layers" key, so loading a second
+  document APPENDED to the first one's layers. Load a populated animation then
+  an empty one and the old content still rendered. The old gate loaded once and
+  could never have caught this.
+- THE OLD GATE WAS WORTH ONE BIT: `if (rgba[i*4+3] > 0) nonzero = 1`. It caught
+  this only because the frame was ENTIRELY empty; a layer drawn at the wrong
+  place, size or colour would have sailed through. The replacement asserts 25
+  things with measured values: centroid 49.5 against a declared 50, opacity 50
+  gives mean alpha 127.0 against 255.0, opacity 0 draws nothing, a 50% scale
+  halves both spans, both NULL paths refused with the code's own -1.
+- TWO OF MY OWN ASSERTIONS WERE WRONG, and in both the code was right: I compared
+  a 0-255 mean alpha against a 0-1 band (127 > 0.70), and I asserted
+  load_json(NULL) == 0 when it returns -1, matching render_frame's convention.
+- NOT done: ANIMATED properties ("a":1) are still unsupported - k is then an
+  array of keyframes and parse_float takes the first element. Real Bodymovin
+  files are almost always animated, so this parser reads frame 0 and holds it.
+  Shapes are ignored entirely (every layer draws as a rectangle, and the
+  fixture passes BECAUSE it has "shapes":[]). Rotation, anchor and skew are not
+  read. find_key is a first-match strstr with no nesting awareness.
+
 ## R198 - fog and LOD ignored the camera ROTATION as well as its distance
 - `docs/R198-rotated-camera-depth.md`
 - R197 fixed both consumers to `z + cam_dist`, which is correct only for an

@@ -4,7 +4,7 @@
 **Machine:** Intel Core i5-4260U @ 1.40 GHz, 4 threads, 8 GB RAM, macOS 11.7.9
 **Build gate:** `make` → 0 errors
 **New:** `wb_suite.sh` discovers gates from the Makefile instead of listing them
-**Full suite:** **164 pass / 12 fail of 176** — measured, not asserted, and every failure named
+**Full suite:** **165 pass / 11 fail of 176** — measured, not asserted, and every failure named
 
 R187's second thread. I said I'd enumerate every `test_*` target not reachable
 from the default build. This is that enumeration, and the answer invalidates a
@@ -45,6 +45,38 @@ failed: test_tts test_rast test_anim2 test_mv test_export_mv test_stem_split
         test_autoreframe test_lottie test_mastering_pro test_dvd_author
         test_youtube_upload test_sampler_inst
 ```
+
+## test_rast: two red assertions, and the renderer was right about both
+
+I called this "a rasteriser that writes the wrong colour and sorts triangles
+back-to-front" when I first listed it. **That was wrong, and checking it cost a
+measurement.**
+
+The gate demanded an unshaded `255`. The renderer shades every fragment:
+`0.45 ambient + sun·N · 0.75` (`gouraud_light`), then writes
+`(int)(t->r * diff)` at `wb_rast.c:739`. A red triangle is therefore `(int)(255 ×
+0.75) = 191`. Measured, not derived: `191,0,0,255`, identical on three runs.
+
+The depth sort was never reversed. The gate's scene is far-RED listed first and
+near-BLUE listed second, and the centre pixel is `0,0,191,255` — the near
+triangle won, exactly as painter's algorithm requires. Sorting has been correct
+since it was written.
+
+Both assertions now check what they meant: the **hue** is exact (red stays red,
+green and blue stay zero) and the lit magnitude is bounded. Mutation-verified in
+`src/wb_rast.c`:
+
+| mutant | expected | result |
+|---|---|---|
+| clean source | PASS | **PASS** (9/0) |
+| M1 depth-sort comparator neutralised | FAIL | **FAIL — caught** |
+| M2 red/blue channels swapped on write | FAIL | **FAIL — caught, both assertions** |
+| M3 ambient term removed | pass | **pass** — equivalence survivor |
+
+M2 is the important one: swapping the channels fails **both** repaired
+assertions, which the originals would not have done — they only ever compared
+against 255, so a blue-shifted red triangle at 191 and a red-shifted one at 191
+are indistinguishable to them.
 
 Every "N gates, 0 failures" claim from R181 onward counted a hand-maintained
 subset. The count crept up as I typed names by hand — 26, then 30 — which read

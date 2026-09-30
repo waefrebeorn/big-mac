@@ -817,7 +817,7 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   their binary with NO arguments. Every "N gates, 0 failures" claim from R181 on counted a
   hand-maintained subset; the count crept 24 -> 26 -> 30 as I retyped names, which read as
   growing coverage. It was the same 24.
-- Measured 176: 158 pass / 18 fail. After this cycle: 164 pass / 12 fail.
+- Measured 176: 158 pass / 18 fail. After this cycle: 165 pass / 11 fail.
 - The 18 fell into three classes, all previously invisible:
   - 6 LINK failures: 83 of 178 build/wb_test_* rules hand-pick objects instead of linking
     $(CORE_OBJS), so each omits some transitive dependency. test_perf missed wb_anim_*;
@@ -827,8 +827,8 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
     (popen("\"\" "%s"\" -v quiet ...") is not a C literal). The file is 112 lines with a
     complete main - not truncated, one broken call. Now uses wb_tool_path("ffprobe") per R168.
     Passes 14/0 for the first time.
-  - 3 ASSERTION failures, real defects: test_rast (flat-shade colour wrong AND painter's
-    sort reversed), test_tts (speak produces nothing), test_anim2 (dolly-out does not shrink).
+  - 3 ASSERTION failures: test_tts (speak produces nothing) and test_anim2 (dolly-out does
+    not shrink) are real defects. test_rast was NOT - see the correction below.
 - wb_suite.sh is not executable (git mode 100644) - so ./wb_suite.sh never ran. Fixed to 755.
 - The suite now DISCOVERS gates from the Makefile via discover_gates(), so a gate cannot be
   added without being run, nor run without being added. The omission that let test_mesh rot
@@ -839,4 +839,17 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - NOT FIXED: the 12 remaining failures, and the other 77 hand-picked rules that build today.
   Twelve real defects need their own cycles with their own measurement; changing 77 link
   lines in one commit makes regressions unbisectable.
-- NEW REALITY: 176 gates, 164 pass, 12 fail, all named. 178 via wb_suite.sh.
+- CORRECTION: I first listed test_rast as "writes the wrong colour and sorts triangles
+  back-to-front". Both were wrong. The gate demanded an UNSHADED 255; wb_rast shades
+  (0.45 ambient + sun.N*0.75) and writes (int)(t->r*diff) at wb_rast.c:739, so red is
+  (int)(255*0.75)=191. Measured 191,0,0,255 on three runs. The depth sort was never
+  reversed either - far-RED listed first, near-BLUE second, centre pixel 0,0,191,255 = near
+  wins. Both assertions repaired to check HUE and lit magnitude; mutation-verified in
+  src/wb_rast.c: M1 sort comparator neutralised CAUGHT, M2 channels swapped CAUGHT by BOTH
+  (the originals could not see a channel swap - they only compared to 255), M3 ambient
+  removed is an equivalence survivor.
+- NEW REALITY: 176 gates, 165 pass, 11 fail, all named. Remaining 11: test_tts,
+  test_anim2, test_mastering_pro (ratio=1.00, two bands indistinguishable), test_dvd_author
+  (DVD_VIDEO_NTSC undeclared), test_mv, test_export_mv (need /tmp/mv_script.txt),
+  test_autoreframe 6/7, test_lottie 6/7, test_sampler_inst 34/35, test_stem_split 8/9,
+  test_youtube_upload 6/8.

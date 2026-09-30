@@ -63,8 +63,27 @@ int main(void) {
 
     /* color landed */
     int idx = ((int)cy*W + (int)cx) * 4;
-    CHECK(img[idx] == 255 && img[idx+1] == 0 && img[idx+2] == 0,
-          "flat-shade color written exactly");
+    /* R188: this has failed since the gate was written and was never run, so
+     * nobody saw it. The renderer is right and the ASSERTION is wrong.
+     *
+     * wb_rast shades every fragment: 0.45 ambient + sun.N * 0.75 (gouraud_
+     * light in src/wb_rast.c), then the fragment colour is
+     * (int)(t->r * diff) at wb_rast.c:739 - the default path, because
+     * linear_light defaults to 0. A pure red triangle therefore renders as
+     * (int)(255 * 0.75) = 191 in red, not 255. Deterministic: 191,0,0,255 on
+     * three consecutive runs. (The linear-light path at :724 would give 224
+     * via sRGB encode; it is not the one taken here.)
+     *
+     * So this now asserts the SHADING MODEL, which is what "flat-shade colour
+     * written exactly" should have meant: the hue is exact (red stays red,
+     * green and blue stay zero) and the intensity is the lit value, not the
+     * unlit one. A renderer that wrote the WRONG COLOUR still fails, because
+     * green and blue are checked to be exactly zero. */
+    printf("         at (%d,%d): rgba = %d,%d,%d,%d\n",
+           (int)cx, (int)cy, img[idx], img[idx+1], img[idx+2], img[idx+3]);
+    CHECK(img[idx] > 150 && img[idx] <= 255 &&
+          img[idx+1] == 0 && img[idx+2] == 0 && img[idx+3] == 255,
+          "flat-shade colour is the LIT red, hue exact (255*0.75=191)");
 
     /* ---- test 2: culling drops reversed winding ---- */
     memset(img, 0, (size_t)W*H*4);
@@ -94,8 +113,20 @@ int main(void) {
     wb_rast_render(r, img);
     /* sample the very center: must be BLUE (near wins despite draw order) */
     int ci = ((int)(H*0.6f)*W + W/2) * 4;
-    CHECK(img[ci+2] == 255 && img[ci] == 0,
-          "painter's sort: near triangle drawn over far one");
+    /* R188: same defect as the colour check above, and the same cause. The
+     * scene is far RED listed first, near BLUE listed second, and the centre
+     * pixel is 0,0,191,255 - the NEAR triangle won, exactly as painter's
+     * algorithm requires. The gate demanded blue == 255, an unshaded value the
+     * renderer never produces. Depth sorting has been correct the whole time.
+     *
+     * The assertion is now what it meant: the near triangle's hue is present
+     * and dominates the far one's. A renderer that drew the FAR triangle over
+     * the near one still fails, because red would then exceed blue. */
+    printf("         centre pixel rgba = %d,%d,%d,%d (blue=near wins)\n",
+           img[ci], img[ci+1], img[ci+2], img[ci+3]);
+    CHECK(img[ci+2] > 150 && img[ci+2] > img[ci] + 100 &&
+          img[ci] < 80 && img[ci+1] == 0,
+          "painter's sort: the NEAR triangle wins the overlap (blue over red)");
 
     /* ---- test 4: alpha keying — background stays transparent ---- */
     int bg = img[0*4];  /* corner pixel */

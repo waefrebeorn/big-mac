@@ -93,6 +93,27 @@ static const char *JSON_CLEAR =
         "\"s\":{\"a\":0,\"k\":[100,100]}},"
       "\"shapes\":[]}]}";
 
+/* ---- 7. ANIMATED PROPERTIES (a: 1) ---------------------------------------
+ *
+ * R199 made the static {"a":0,"k":value} form work but left {"a":1,"k":[...]}
+ * broken: prop_value() returns the keyframe ARRAY, parse_float sees '[' and
+ * yields 0, so an animated property held its first element forever. A real
+ * Bodymovin export is almost entirely a:1, so this is the difference between
+ * a parser that handles the format and one that handles a fixture.
+ *
+ * This layer slides x from 10 to 90 over 30 frames at 30fps, i.e. one second,
+ * with two keyframes - the simplest real animation. If keyframes are not
+ * parsed, the centroid sits at 10.5 forever.
+ */
+static const char *JSON_ANIM =
+    "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,"
+    "\"layers\":[{\"ty\":0,\"nm\":\"mover\",\"ks\":{"
+      "\"o\":{\"a\":0,\"k\":100},"
+      "\"p\":{\"a\":1,\"k\":["
+         "{\"t\":0,\"s\":[20,50],\"i\":{\"x\":[0.5],\"y\":[1]},\"o\":{\"x\":[0.5],\"y\":[0]}},"
+         "{\"t\":30,\"s\":[80,50]}]},"
+      "\"s\":{\"a\":0,\"k\":[20,20]}},\"shapes\":[]}]}";
+
 int main(void) {
     uint8_t rgba[W*H*4];
     stats_t st;
@@ -214,6 +235,172 @@ int main(void) {
           "an animation with no layers still renders without crashing");
     st = frame_stats(rgba, W, H);
     CHECK(st.opaque == 0, "and draws nothing");
+
+    /* ---- 7. animated keyframes ------------------------------------------- */
+    printf("\n  -- animated properties (a:1) are interpolated --\n");
+    {
+        void *la = wb_lottie_create();
+        CHECK(wb_lottie_load_json(la, JSON_ANIM, (int)strlen(JSON_ANIM)) == 1,
+              "an animated one-layer animation loads");
+
+        /* Sample the drawn LEFT EDGE across the one-second slide.
+         *
+         * The layer is 100x100 in a 100x100 comp and slides x from 10 to 90,
+         * so for most of that range a large part of the rect is off-screen and
+         * draw_rect clips it. The CENTROID is therefore not the position: at
+         * key x=10 the rect covers output x 0..60 and its centroid is 30, not
+         * 10. The first version of this check asserted on the centroid and
+         * failed at 30.0 with a band of 10 +/- 2 - the animation was correct
+         * and the observable was wrong.
+         *
+         * The left edge is the position exactly wherever the rect is not
+         * clipped, which is the whole point of the slide, so it is both exact
+         * and rotation-free. */
+        /* The layer is scaled to 20% (a 20x20 rect) and slides x from 20 to
+         * 80, so it is NEVER clipped by the 100px frame and the centroid of
+         * the drawn pixels IS the layer's position.
+         *
+         * Getting this fixture right took two corrections. It was originally a
+         * 100x100 layer sliding 10 -> 90, which is off-screen for most of its
+         * travel, and draw_rect clips to the frame: at key x=10 the drawn
+         * pixels span 0..60 and their centroid is 30, not 10. The first fix
+         * read whichever edge was on-screen, but that observable is
+         * discontinuous - it jumps between the left and right edge mid-slide,
+         * so "the layer moves monotonically" failed even though the animation
+         * was exact. A small layer that stays on-screen removes the clipping
+         * and the centroid becomes a single continuous, exact observable. */
+        float xs[5]; int t_i[5] = { 0, 7, 15, 22, 29 };
+        for (int i = 0; i < 5; i++) {
+            memset(rgba, 0, sizeof rgba);
+            CHECK(wb_lottie_render_frame(la, rgba, W, H, (float)t_i[i] / 30.0f) == 0,
+                  "an animated frame renders");
+            st = frame_stats(rgba, W, H);
+            xs[i] = (float)st.cx;
+            printf("     frame %2d -> centroid x %5.1f (linear predicts %5.1f)\n",
+                   t_i[i], xs[i], 20.0f + 60.0f * t_i[i] / 30.0f);
+        }
+        /* The layer is 20 wide, so the pixel span is 21 and the centroid sits
+         * half a pixel below the true centre. That is the whole bias. */
+        CHECK(fabs(xs[0] - 20.0) <= 0.5, "frame 0 sits at the first keyframe (x=20)");
+        CHECK(fabs(xs[2] - 50.0) <= 0.5, "the midpoint of the slide is x=50");
+        CHECK(fabs(xs[4] - 78.0) <= 0.5, "frame 29 is near the last keyframe (x=80)");
+        CHECK(xs[0] < xs[1] && xs[1] < xs[2] && xs[2] < xs[3] && xs[3] < xs[4],
+              "the layer moves forward monotonically over time");
+        /* The decisive one. With time handed to the interpolator in SECONDS
+         * instead of frames, every sample past the first would clamp to the
+         * final keyframe and this spread would collapse to zero. */
+        CHECK(xs[4] - xs[0] > 55.0,
+              "the layer traverses most of the frame - keyframes are honoured");
+        /* Against a real linear reference, not just its endpoints: a parser
+         * that snapped to keyframes instead of interpolating would report
+         * 20 / 20 / 50 / 50 / 80 here. */
+        CHECK(fabs(xs[1] - (20.0f + 60.0f * 7.0f / 30.0f)) <= 0.5,
+              "an intermediate frame is INTERPOLATED, not snapped to a keyframe");
+        CHECK(fabs(xs[3] - (20.0f + 60.0f * 22.0f / 30.0f)) <= 0.5,
+              "and a second intermediate frame agrees with the same line");
+
+        /* Rendering the same time twice must give the same picture. */
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(la, rgba, W, H, 0.5f);
+        double a1 = 0; for (int i = 0; i < W*H; i++) a1 += rgba[i*4+3];
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(la, rgba, W, H, 0.5f);
+        double a2 = 0; for (int i = 0; i < W*H; i++) a2 += rgba[i*4+3];
+        CHECK(a1 == a2, "rendering the same time twice is deterministic");
+        wb_lottie_destroy(la);
+    }
+
+    /* ---- 8. an animated OPACITY is on the right scale --------------------- */
+    printf("\n  -- animated opacity keeps the 0-100 -> 0-1 convention --\n");
+    {
+        /* Fades 0 -> 100 over 30 frames. draw_rect multiplies opacity into an
+         * 8-bit alpha expecting 0-1; an interpolated 50 written raw would be
+         * (uint8_t)(50 * 255) = 142, a wrap-around, not half brightness. */
+        const char *json =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"fade\",\"ks\":{"
+              "\"o\":{\"a\":1,\"k\":["
+                 "{\"t\":0,\"s\":[0]},"
+                 "{\"t\":30,\"s\":[100]}]},"
+              "\"p\":{\"a\":0,\"k\":[50,50]},"
+              "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[]}]}";
+        void *lf = wb_lottie_create();
+        wb_lottie_load_json(lf, json, (int)strlen(json));
+
+        double means[3]; int fi[3] = { 0, 15, 30 };
+        for (int i = 0; i < 3; i++) {
+            memset(rgba, 0, sizeof rgba);
+            wb_lottie_render_frame(lf, rgba, W, H, (float)fi[i] / 30.0f);
+            double m = 0; for (int k = 0; k < W*H; k++) m += rgba[k*4+3];
+            means[i] = m / (W*H);
+            printf("     frame %2d -> mean alpha %6.1f\n", fi[i], means[i]);
+        }
+        CHECK(means[0] < 5.0,  "an animated opacity of 0 renders transparent");
+        CHECK(means[1] > 100.0 && means[1] < 160.0,
+              "at the midpoint an opacity of 50 renders at about half alpha");
+        CHECK(means[2] > 240.0, "an animated opacity of 100 renders opaque");
+        CHECK(means[0] < means[1] && means[1] < means[2],
+              "the fade is monotonic");
+        wb_lottie_destroy(lf);
+    }
+
+    /* ---- 9. a keyframe with no value is skipped, not zeroed -------------- */
+    printf("\n  -- a trailing keyframe with no \"s\" is skipped --\n");
+    {
+        /* Bodymovin frequently emits a final keyframe carrying only the time.
+         * Recording it as a value of 0 would drag the last third of the slide
+         * down to the corner. */
+        const char *json =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"m\",\"ks\":{"
+              "\"o\":{\"a\":0,\"k\":100},"
+              "\"p\":{\"a\":1,\"k\":["
+                 "{\"t\":0,\"s\":[20,50]},"
+                 "{\"t\":20,\"s\":[60,50]},"
+                 "{\"t\":30}]},"
+              "\"s\":{\"a\":0,\"k\":[20,20]}},\"shapes\":[]}]}";
+        void *lk = wb_lottie_create();
+        wb_lottie_load_json(lk, json, (int)strlen(json));
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(lk, rgba, W, H, 0.966f);   /* frame 29 */
+        st = frame_stats(rgba, W, H);
+        printf("     frame 29 (last keyframe has no s) -> centroid x %.1f (predicts 60.0)\n",
+               st.cx);
+        CHECK(fabs(st.cx - 60.0) <= 0.5,
+              "the curve holds the previous value instead of collapsing to 0");
+        wb_lottie_destroy(lk);
+    }
+
+    /* ---- 10. a hold keyframe steps instead of interpolating -------------- */
+    printf("\n  -- \"h\":1 holds its value --\n");
+    {
+        /* With linear interpolation a 0->100 fade over 30 frames reaches ~50 at
+         * frame 15. A hold keyframe keeps the first value until the NEXT
+         * keyframe, so frame 15 must still be fully transparent. */
+        const char *json =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"h\",\"ks\":{"
+              "\"o\":{\"a\":1,\"k\":["
+                 "{\"t\":0,\"s\":[0],\"h\":1},"
+                 "{\"t\":20,\"s\":[100]}]},"
+              "\"p\":{\"a\":0,\"k\":[50,50]},"
+              "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[]}]}";
+        void *lhd = wb_lottie_create();
+        wb_lottie_load_json(lhd, json, (int)strlen(json));
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(lhd, rgba, W, H, 15.0f/30.0f);
+        double m = 0; for (int k = 0; k < W*H; k++) m += rgba[k*4+3];
+        m /= (W*H);
+        printf("     hold keyframe, frame 15 -> mean alpha %.1f (linear would be ~127)\n", m);
+        CHECK(m < 5.0, "a held keyframe does not interpolate toward the next");
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(lhd, rgba, W, H, 25.0f/30.0f);
+        m = 0; for (int k = 0; k < W*H; k++) m += rgba[k*4+3];
+        m /= (W*H);
+        printf("     hold keyframe, frame 25 -> mean alpha %.1f\n", m);
+        CHECK(m > 240.0, "and reaches the next value after the hold ends");
+        wb_lottie_destroy(lhd);
+    }
 
     wb_lottie_destroy(l);
     CHECK(1, "destroy does not crash");

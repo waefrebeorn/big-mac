@@ -16,6 +16,10 @@
 typedef struct {
     float time;
     float value[4]; /* up to 4-component values */
+    int   hold;     /* R200: "h": 1 - hold this value until the NEXT keyframe
+                      * instead of interpolating toward it. Per the schema this
+                      * is values/int-boolean, present on most Bodymovin
+                      * keyframes as 0. */
 } lottie_keyframe_t;
 
 typedef struct {
@@ -62,6 +66,88 @@ static const char *find_key(const char *json, const char *key) {
     p = skip_ws(p);
     if (*p == ':') p++;
     return skip_ws(p);
+}
+
+/* Skip a JSON value starting at p (after leading whitespace). Handles objects
+ * and arrays by counting brackets, and strings so that a brace or bracket
+ * inside a string literal does not count. Returns the first character after
+ * the value. */
+static const char *skip_value(const char *p) {
+    if (!p) return NULL;
+    p = skip_ws(p);
+    if (*p == '"') {                       /* string literal */
+        p++;
+        while (*p) {
+            if (*p == '\\' && p[1]) { p += 2; continue; }
+            if (*p == '"') return p + 1;
+            p++;
+        }
+        return p;
+    }
+    if (*p == '{' || *p == '[') {
+        char open = *p, close = (open == '{') ? '}' : ']';
+        int depth = 0;
+        while (*p) {
+            if (*p == '"') { p = skip_value(p); continue; }
+            if (*p == open) depth++;
+            else if (*p == close) { depth--; if (!depth) return p + 1; }
+            p++;
+        }
+        return p;
+    }
+    while (*p && *p != ',' && *p != '}' && *p != ']') p++;
+    return p;
+}
+
+/* R200: find a member of the object AT json, without descending into nested
+ * objects or arrays.
+ *
+ * find_key() above is a first-match strstr for "\"key\"", so it matches the
+ * same key at ANY depth. That is wrong as soon as a value contains an object
+ * with a colliding key name, and Lottie is full of collisions - every
+ * transform property is "s" (scale), and so is every keyframe's "s" (value).
+ * Given a static file the first "\"s\"" happened to be the scale; given an
+ * ANIMATED position property
+ *
+ *     "p": { "a":1, "k": [ { "t":0, "s":[10,50], ... } ] }
+ *
+ * the first "\"s\"" inside "ks" is the KEYFRAME's value, so parse_layer read
+ * the scale as 10 (percent) instead of 100 and drew a 10x10 layer. The
+ * position animation was fine; the scale was silently wrong.
+ *
+ * This walks the object's own members in order and skips each value whole, so
+ * only keys at this object's own level can match.
+ */
+static const char *find_member(const char *json, const char *key) {
+    if (!json) return NULL;
+    const char *p = skip_ws(json);
+    if (*p == '{') p++;
+    size_t klen = strlen(key);
+
+    for (;;) {
+        p = skip_ws(p);
+        if (*p != '"') return NULL;            /* end of object, or garbage */
+        const char *ks = p + 1;
+        while (*ks && *ks != '"') {
+            if (*ks == '\\' && ks[1]) { ks += 2; continue; }
+            ks++;
+        }
+        if (!*ks) return NULL;
+        /* name length, honouring escapes so \" does not end the name */
+        size_t n = 0;
+        for (const char *c = p + 1; c < ks; ) {
+            if (*c == '\\' && c[1]) { c += 2; n++; }
+            else { c++; n++; }
+        }
+        p = skip_ws(ks + 1);
+        if (*p == ':') p++;
+        p = skip_ws(p);
+        if (n == klen && strncmp(ks - n, key, klen) == 0) return p;
+        p = skip_value(p);
+        p = skip_ws(p);
+        if (*p == ',') { p++; continue; }
+        return NULL;
+    }
 }
 
 static float parse_float(const char *p) {
@@ -115,6 +201,101 @@ static int parse_float_array(const char *p, float *out, int max_n) {
 }
 
 /* Simple shape: parse basic properties */
+/* ------------------------------------------------------------------------
+ * R200: animated keyframes.
+ *
+ * Every animatable property is {"a": <0|1>, "k": <value>}. R199 taught
+ * prop_value() to unwrap that, which covers the a:0 (static) case - but for
+ * a:1, "k" is an ARRAY OF KEYFRAMES, and prop_value() hands back that array.
+ * parse_float("{") is 0, so an animated property silently evaluated to its
+ * first element forever. The interpolator (interpolate_keyframes) and the
+ * keyframe arrays on lottie_layer_t already existed and were never populated,
+ * and render_frame already called the interpolator - so the whole animation
+ * path was dead code behind a parser that stopped at the opening bracket.
+ *
+ * Keyframe shape, per the published schema (lottie.schema.json,
+ * $defs.properties.base-keyframe + vector-keyframe):
+ *
+ *     { "t": <frame number, REQUIRED>,
+ *       "s": [<value components>, ...],
+ *       "h": <1 = hold, do not interpolate>,
+ *       "i": { "x": [...], "y": [...] },   easing handles
+ *       "o": { "x": [...], "y": [...] } }
+ *
+ * The last keyframe of a Bodymovin curve often carries no "s" (its value is
+ * implied by the previous keyframe's deprecated "e"), so a keyframe missing
+ * "s" is skipped rather than recorded as a 0 that would drag the curve down.
+ * ---------------------------------------------------------------------- */
+
+/* Parse the keyframe array at p (pointing at '[') into keys[].
+ * Returns how many were stored, or 0 if p is not an array. */
+static int parse_keyframes(const char *p, lottie_keyframe_t *keys, int max_keys) {
+    if (!p || max_keys <= 0) return 0;
+    p = skip_ws(p);
+    if (*p != '[') return 0;
+
+    int n = 0;
+    const char *cur = p + 1;
+    while (*cur && *cur != ']' && n < max_keys) {
+        const char *obj = skip_ws(cur);
+        if (*obj != '{') break;
+
+        /* Bound this keyframe object so the scans below cannot run off into
+         * the next one. depth returns to 0 on the object's closing brace, so
+         * 0 is SUCCESS - the first version tested "if (!depth) break;", which
+         * fired on the first keyframe of every animation and returned 0
+         * keyframes for the whole array. A truncated object is the failure
+         * case, and closed == 0 is what catches it. */
+        int depth = 0;
+        const char *end = obj;
+        int closed = 0;
+        while (*end) {
+            if (*end == '"') { end = skip_value(end); continue; }  /* '}' in a string */
+            if (*end == '{') depth++;
+            else if (*end == '}') { depth--; if (!depth) { end++; closed = 1; break; } }
+            end++;
+        }
+        if (!closed) break;
+
+        /* "s" is the value at this keyframe. */
+        const char *s = find_member(obj, "s");
+        if (!s) { cur = end; continue; }
+        const char *sv = skip_ws(s);
+        if (*sv == '[') {
+            parse_float_array(sv, keys[n].value, 4);
+        } else {
+            keys[n].value[0] = parse_float(sv);
+            keys[n].value[1] = keys[n].value[2] = keys[n].value[3] = 0.0f;
+        }
+
+        /* "t" is REQUIRED, default 0. find_key is a first-match strstr and
+         * "t" occurs inside "ti", "to" and inside the easing handles, so only
+         * a match immediately followed by ':' is the time key. Scanning
+         * forward until that is the difference between a time of 0 for every
+         * keyframe and the real frame numbers. */
+        keys[n].time = 0.0f;
+        {
+            const char *tp = find_member(obj, "t");   /* REQUIRED per schema */
+            if (tp) keys[n].time = parse_float(tp);
+        }
+        keys[n].hold = 0;
+        {
+            const char *hp = find_member(obj, "h");
+            if (hp) keys[n].hold = (parse_float(hp) > 0.5f);
+        }
+        n++;
+        /* Advance past the separator. end points just after this object's
+         * closing brace, which leaves cur sitting on the ',' between
+         * keyframes (or on the array's ']'). The old loop went straight there
+         * and the next iteration saw a non-'{' and stopped, so a two-keyframe
+         * animation parsed as one keyframe - frozen at its first value. */
+        cur = skip_ws(end);
+        if (*cur == ',') { cur++; continue; }
+        break;                     /* ']' or end of buffer: done */
+    }
+    return n;
+}
+
 static void parse_layer(const char *json, const char *layer_start, lottie_layer_t *layer) {
     memset(layer, 0, sizeof(*layer));
     snprintf(layer->type, sizeof(layer->type), "rectangle");
@@ -145,7 +326,10 @@ static void parse_layer(const char *json, const char *layer_start, lottie_layer_
      */
     const char *ks = find_key(layer_start, "ks");
     if (ks) {
-        const char *s = find_key(ks, "s"); /* scale: [sx, sy] in percent */
+        /* R200: these are find_member(), not find_key(). A keyframe's own "s"
+         * (its value) collides with the transform's "s" (scale), and
+         * strstr-based find_key returns whichever comes first in the text. */
+        const char *s = find_member(ks, "s"); /* scale: [sx, sy] in percent */
         if (s) {
             float sc[2] = { 100.0f, 100.0f };
             parse_float_array(prop_value(s), sc, 2);
@@ -156,15 +340,24 @@ static void parse_layer(const char *json, const char *layer_start, lottie_layer_
             layer->width  = layer->width  * layer->transform[0];
             layer->height = layer->height * layer->transform[3];
         }
-        const char *o = find_key(ks, "o"); /* opacity: 0..100 */
+        const char *o = find_member(ks, "o"); /* opacity: 0..100 */
         if (o) {
             float op = parse_float(prop_value(o));
             /* the schema has opacity as 0..100 (values/int-boolean and the
              * scalar-property convention); normalise to 0..1 for draw_rect. */
             layer->opacity = (op > 1.0f) ? op / 100.0f : op;
         }
-        const char *pos = find_key(ks, "p"); /* position: [x, y] */
+        const char *pos = find_member(ks, "p"); /* position: [x, y] */
         if (pos) { parse_float_array(prop_value(pos), layer->position, 2); }
+
+        /* R200: animated properties. "k" here is an array of keyframes rather
+         * than a value, so the static reads above see the array and store
+         * nothing useful - the arrays are what render_frame interpolates. The
+         * static value is left at its first keyframe, which is what a frame
+         * rendered at t=0 needs anyway. */
+        if (pos) layer->num_pos_keys = parse_keyframes(prop_value(pos), layer->pos_keys, MAX_KEYFRAMES);
+        if (s)   layer->num_scale_keys = parse_keyframes(prop_value(s), layer->scale_keys, MAX_KEYFRAMES);
+        if (o)   layer->num_op_keys = parse_keyframes(prop_value(o), layer->op_keys, MAX_KEYFRAMES);
     }
 }
 
@@ -177,6 +370,10 @@ static float interpolate_keyframes(lottie_keyframe_t *keys, int num_keys, float 
     /* Find surrounding keyframes */
     for (int i = 0; i < num_keys - 1; i++) {
         if (time >= keys[i].time && time <= keys[i+1].time) {
+            /* R200: a held keyframe keeps its value for the whole span
+             * instead of easing across it. Without this a stepped animation
+             * (one that is meant to snap from 0 to 100) renders as a fade. */
+            if (keys[i].hold) return keys[i].value[comp];
             float t0 = keys[i].time;
             float t1 = keys[i+1].time;
             float frac = (t1 > t0) ? (time - t0) / (t1 - t0) : 0;
@@ -309,14 +506,28 @@ int wb_lottie_render_frame(void *ptr, uint8_t *rgba_out, int w, int h, float tim
         float rw = layer->width;
         float rh = layer->height;
 
-        /* Apply animated keyframes if present */
+        /* Apply animated keyframes if present.
+         *
+         * R200: keyframe "t" is a FRAME NUMBER, not seconds - the schema says
+         * "Time / Frame number". The interpolator was being handed time_sec and
+         * comparing it directly against frame indices, so at 30fps every
+         * keyframe past the first was already in the past by the time the first
+         * 33ms elapsed. Convert once, here.
+         *
+         * Opacity is likewise 0-100 on the wire (see parse_layer) but
+         * draw_rect multiplies it into an 8-bit alpha that expects 0-1, so an
+         * interpolated 50 was being written as (uint8_t)(50 * 255) - a
+         * wrap-around to 142, not full brightness but not half either. The
+         * static path normalises at parse time; this normalises the
+         * interpolated value at the same place. */
+        float time_frame = time_sec * (float)anim->fps;
         if (layer->num_pos_keys > 0) {
-            px = interpolate_keyframes(layer->pos_keys, layer->num_pos_keys, time_sec, 0);
-            py = interpolate_keyframes(layer->pos_keys, layer->num_pos_keys, time_sec, 1);
+            px = interpolate_keyframes(layer->pos_keys, layer->num_pos_keys, time_frame, 0);
+            py = interpolate_keyframes(layer->pos_keys, layer->num_pos_keys, time_frame, 1);
         }
         if (layer->num_op_keys > 0) {
-            opacity = interpolate_keyframes(layer->num_op_keys > 0 ? layer->op_keys : NULL,
-                                             layer->num_op_keys, time_sec, 0);
+            float op = interpolate_keyframes(layer->op_keys, layer->num_op_keys, time_frame, 0);
+            opacity = (op > 1.0f) ? op / 100.0f : op;
         }
 
         /* Scale to output resolution */

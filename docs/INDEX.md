@@ -930,6 +930,61 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R200 - the Lottie animation path was dead code
+- Full suite 187 passed / 6 failed, unchanged from R199. No regressions.
+- Mutation 8/8, tree byte-verified.
+- `docs/R200-lottie-animated-keyframes.md` | `tests/mut/mut_lottie_anim.py`
+- R199 fixed the STATIC property form {"a":0,"k":value} and named animated
+  properties as the next gap. Checking that claim: the keyframe arrays
+  (pos_keys/scale_keys/rot_keys/op_keys), the counts, and a linear
+  interpolate_keyframes were ALL written and wired into render_frame - and
+  nothing ever wrote a keyframe. The whole animation subsystem was present,
+  correct-looking and UNREACHABLE, because the only missing piece was a parser
+  and its absence did not look like an absence.
+- FOUR defects, in the order they surfaced:
+  1. The keyframe loop broke on the FIRST object. depth returns to 0 on the
+     closing brace, so `if (!depth) break;` treated SUCCESS as failure and
+  2. ...and never crossed the ',' between keyframes, so even with (1) fixed a
+     2-keyframe array parsed as 1 - frozen at its opening value. Now measured:
+     2 keys, x = 10 / 50 / 90 at frames 0 / 15 / 30.
+  3. find_key is a first-match strstr and LOTTIE COLLIDES ON "s": every
+     transform property is "s" (scale) and so is every keyframe's "s" (value),
+     so find_key(ks,"s") returned the KEYFRAME's value and the layer came out
+     10% sized. This is the nesting-blindness R199 listed as "not done", and
+     animated files are where it bites. New find_member() walks an object's own
+     members and skips each value whole. The SAME flaw was inside R199's own
+     prop_value(), which returned the NEXT property's "k" whenever two adjacent
+     properties shared a key name - it passed its gate because every fixture had
+     one layer.
+  4. "t" is a FRAME NUMBER (schema: "Time / Frame number") but the interpolator
+     was handed SECONDS, so at 30fps every keyframe past the first was in the
+     past within 33ms and the animation snapped to its final value. The same
+     call also fed opacity 0-100 into a draw_rect expecting 0-1, so an
+     interpolated 50 was written as (uint8_t)(50*255) - a wrap-around.
+- "h":1 (hold) was parsed by nobody, so a stepped animation rendered as a fade.
+  Bodymovin emits it on most keyframes as 0, so it cannot be treated as absent.
+  Measured: mean alpha 0.0 at frame 15 (linear would be ~127), 255.0 at frame 25.
+- RESULT, exact linear interpolation checked against a computed reference:
+  frames 0/7/15/22/29 -> centroid x 20.0 / 34.0 / 50.0 / 64.0 / 78.0, each
+  matching the linear prediction to 0.1px. Animated opacity 0 -> 127 -> 255.
+- A trailing keyframe with no "s" is SKIPPED, not recorded as 0: a 3-keyframe
+  animation whose last keyframe has no value holds at 60.0 at frame 29.
+- TWO WRONG FIXTURES. The first animated test used a 100x100 layer sliding
+  10 -> 90 in a 100px frame; draw_rect CLIPS, so at key x=10 the drawn pixels
+  span 0..60 and their centroid is 30, not 10 - the assertion failed on a
+  correct animation. Reading whichever edge was on-screen is DISCONTINUOUS (it
+  jumps sides mid-slide) so monotonicity failed too. A 20%-scaled layer sliding
+  20 -> 80 is never clipped, and the centroid becomes exact and continuous.
+- A SILENTLY NO-OP EDIT: one fix was applied with a str.replace whose anchor did
+  not match, changed nothing, and the test kept failing for a different reason.
+  Anchors are now asserted, not assumed.
+- NOT done: EASING is not implemented - "i"/"o" carry cubic-Bezier handles and
+  Bodymovin emits them on nearly every keyframe, so every curve here is LINEAR
+  where real files are eased. Shapes are still ignored (rects only, and the
+  fixtures pass BECAUSE they have "shapes":[]). Rotation/anchor/skew are not
+  read, and anchor changes the frame position is interpreted in, so position is
+  wrong whenever an anchor is present. Scale keyframes are parsed but unused.
+
 ## R199 - the Lottie parser read the wrong file format
 - Full suite 187 passed / 6 failed, down from 7. No regressions.
 - Mutation 5/5 caught, tree byte-verified.

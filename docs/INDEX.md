@@ -930,6 +930,121 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R202 - the suite was running 193 gates when there are 179
+- Full suite 175 passed / 6 failed out of 181 runs, down from 193 - the 13
+  wasted repeats are gone. Same six failures. test_launchpad_mk2 is green.
+- `docs/R202-suite-discovery-duplicates.md` | `tests/test_suite_discovery.sh`
+- FOUND BY A SURPRISE, not by looking for it. R201's suite run reported a new
+  failure, test_launchpad_mk2, a gate that had passed for many cycles and that
+  I had not touched. On its own: 59/0, six times out of six - so not a code
+  regression. The suite logs only pass/fail, and its failure branch greps
+  ^\s*\[FAIL\] which printed NOTHING, so the gate exited non-zero without
+  reporting a failed check. Looking again at the log: test_bg_render appeared
+  TWICE.
+- THE DEFECT: wb_suite.sh discovers gates with an awk state machine that reset
+  its current target ONLY on a line beginning "test_". Every other target left
+  the state pointing at the last test_ target seen, so each following
+  ./build/... recipe was attributed to it. Traced live:
+      SET tgt=test_g1 line=488
+        MARK run=1 line=489: ./build/wb_test_g1
+      EMIT test_g1 (line 490)
+        MARK run=1 line=495: ./build/wb_mk_podcast   <-- wrong target
+      EMIT test_g1 (line 496)   ... 8 more
+- MEASURED: 192 names for 179 unique gates. test_g1 x11, test_bvh x2,
+  test_mask_node x2, test_bg_render x2. 13 of the suite's 193 runs were REPEATS
+  of a gate already run - wasted make + wasted binary on a 2-core machine, and
+  a repeat can collide with the first run's build artifacts, which is the
+  likeliest explanation for a gate that passes 6/6 alone and fails in-suite.
+- FIX: reset the state on ANY line that starts a target, so a recipe can only
+  be attributed to the target it belongs to, plus a dedup as a second line of
+  defence. 179 unique, zero duplicates, and - checked explicitly - NO GATE LOST.
+- THE GATE extracts the real discover_gates from wb_suite.sh so it cannot drift
+  from what the suite does, and asserts: no duplicates; count == unique;
+  nothing silently lost (cross-checked against a reference list derived by a
+  method sharing NO code with the awk under test); the four specific
+  regressions named individually, since a count alone would not localise them;
+  and that the suite still runs this gate explicitly.
+- VERIFIED LOAD-BEARING: restored against the original awk it reports 12/6 and
+  names every duplicate; against the fix, 12/0.
+- A GATE THAT PASSED AGAINST THE VERY BUG IT EXISTS TO CATCH: the first version
+  reported 11/0 with the runner still broken, because its extraction was subtly
+  broken and produced an EMPTY gate list, so every assertion trivially held. A
+  gate that cannot fail is worse than no gate - it is a green light. Rewritten
+  and verified in BOTH directions before being trusted.
+- THE WIDER POINT: test_makefile_rules (R184) checks the Makefile's recipes are
+  sound but never that the suite FINDS those targets. A runner that discovers
+  the wrong set of gates is a failure mode a suite structurally cannot detect
+  about itself - the only symptom is wasted time, until a collision turns it
+  into a false failure.
+- NOT done: the six remaining failures are still unmeasured. And
+  test_launchpad_mk2's in-suite failure was CONSISTENT WITH a repeat collision,
+  not proven to be one - the duplicates are gone and it passes now, but one
+  sample of a transient is not a diagnosis.
+
+## R201 - the anchor, the rotation, and which frame a layer lives in
+- `docs/R201-lottie-transform-anchor.md` | `tests/mut/mut_lottie_xform.py`
+- R200 called anchor "not merely a missing feature - position is interpreted in
+  the wrong frame whenever an anchor is present". That is a correctness bug.
+- The normative source is lottie-spec 1.0, Helpers / Transform, which
+  MANDATES the composition: (1) translate -a, (2) scale s/100, (3) if sk != 0:
+  rotate -sa, skew x by tan(-sk), rotate sa, (4) rotate by -r, (5) translate p.
+  It also states "to make the anchor point properly line up with the center of
+  location, p and a should have the same value". Previously only p, s and o were
+  read; a, r, sk and sa were parsed by nobody.
+- draw_rect() takes an axis-aligned box and CANNOT express rotation, skew or a
+  displaced pivot however correct the matrix is. New draw_quad() maps the four
+  box corners through the matrix and fills the convex quad by testing each
+  pixel centre against all four edges.
+- THREE DEFECTS:
+  1. The fill test had the winding BACKWARDS. Every interior pixel scores
+     POSITIVE on all four edges; I asserted the sign from memory, rejected
+     cross > 0, and 21 of 46 checks failed with a layer that drew nothing.
+     Verified against the spec's example (a=p=[256,256]): centre scores
+     +5000.0 on all four edges.
+  2. base_width was assigned inside `if (s)` - the scale block - so every layer
+     WITHOUT a scale got base_width = 0 from the memset and drew nothing. It
+     is a property of the layer, not of the scale.
+  3. The COMPOSITION ORDER and the FRAME the box lives in - two separate
+     questions, both wrong at first. Order: the spec lists steps in the order
+     applied TO A POINT, so the first listed is the RIGHTMOST factor
+     (v' = T(p)*R*Skew*S*T(-a)*v); composing in listed order put the scale
+     between T(p) and T(-a) and SCALED THE POSITION ITSELF - p=(20,50) with
+     s=(0.2,0.2) landed at (4.0, 10.0). Frame: convention A (box centred on the
+     layer origin) makes a == p put the box at the top-left corner - measured
+     (24.5,24.5) where (50,50) was right. Convention B (box at 0..w, anchor a
+     pivot inside it) is what the spec's sentence asserts and what After
+     Effects means. The spec's own worked example CANNOT distinguish them -
+     both give 256 - so the sentence is the only decider.
+- The DEFAULT anchor follows: an absent anchor defaults to (w/2, h/2), the
+  layer's own centre, not (0,0). With (0,0) an absent anchor shifts every
+  layer by half its size and the R200 anchorless fixtures would disagree with
+  every anchored one about where a layer goes.
+- MEASURED: a==p=[50,50] -> (49.5,49.5) no-op. a=[60,50] p=[50,50] ->
+  (44.5,49.5), span 90 of 100, i.e. -10 in x and nothing in y. r=0 s=[100,40]
+  -> 100x40. r=90 -> 40x100 (axes swapped). Animated r 0->90 at frame 7 (~21
+  deg) -> width 108, matching the diagonal sqrt(100^2+40^2)=107.7.
+- TWO MORE WRONG ASSERTIONS. "The midpoint is widest" is FALSE: the bbox of a
+  wxh rect rotated by t is w|cos t| + h|sin t|, which PEAKS at atan(h/w)=21.8
+  deg and narrows again - at 45 deg it is already back to 99. The gate samples
+  the real peak. And a segfault was a TEST bug: the rotation cases render at
+  200x200 and 300x300 into a W*H buffer.
+- MUTATION 6/8 FIRST, both misses honest. M7 was a NO-OP mutant (it appended a
+  second scale step and left the correct one, so they cancelled) - a mutant
+  that changes nothing is not a mutant; rewritten to actually move it, it is
+  caught 56/4. M8 was a REAL HOLE: deleting the entire skew branch passed
+  56/0, because no fixture set "sk" at all. An unexercised branch that a
+  deletion survives is not a tested branch.
+- The skew fixture immediately corrected another wrong assertion: CSS skewX(k)
+  is (1,0,k,1,0,0), i.e. y' = k*x + y, so the box gets TALLER. I predicted
+  200x100; the renderer correctly produced 100x200.
+- NOT done: EASING is still not implemented, so every curve is linear where
+  real files are eased - still the largest gap. Shapes are still ignored (the
+  fixtures pass BECAUSE they have "shapes":[]), and the layer box is ASSUMED to
+  be 100x100: the real rect/ellipse size lives in shapes[].it and is not read,
+  so "a" is right relative to a GUESSED box. Transform is not INHERITED - Lottie
+  layers nest and render_frame iterates anim->layers flat, so a grouped
+  animation is wrong by construction. sa (skew axis) is only exercised at 0.
+
 ## R200 - the Lottie animation path was dead code
 - Full suite 187 passed / 6 failed, unchanged from R199. No regressions.
 - Mutation 8/8, tree byte-verified.

@@ -28,9 +28,21 @@ cd "$(dirname "$0")" || exit 1
 #
 # A gate can no longer be added without being run, nor run without being added.
 discover_gates() {
+    # R202: tgt used to be reset ONLY on a line starting with "test_", so it
+    # survived into every following target and kept attributing their
+    # ./build/... recipes to the last test_ target seen. test_g1 was
+    # discovered 11 times and test_bvh / test_mask_node / test_bg_render twice
+    # each: 192 names for 179 real gates, so 13 of the suite's runs were
+    # repeats of a gate already run. That is wasted wall-clock on a 2-core
+    # machine, and a repeat can collide with the first run's build artifacts -
+    # which is the likeliest explanation for test_launchpad_mk2 failing in the
+    # suite and passing 6/6 in isolation.
+    #
+    # Any line that starts a target (no leading whitespace, contains a colon
+    # before any '=') resets the state, so a recipe can only ever be attributed
+    # to the target it actually belongs to.
     awk '
-        /^test_/          { tgt = $0; sub(/:.*/, "", tgt); run = 0 }
-        /^\t/ && /^test_/ { }
+        /^[^\t#]/ && /^[^=]*:/ { tgt = $0; sub(/:.*/, "", tgt); run = 0 }
         tgt ~ /^test_/ && /\.\/build\// {
             rest = $0
             sub(/.*\.\/build\//, "", rest)
@@ -38,7 +50,7 @@ discover_gates() {
         }
         /^$/              { if (run && tgt != "") print tgt; run = 0 }
         END               { if (run && tgt != "") print tgt }
-    ' Makefile | command grep -v -E 'asan$|test_clap$|test_makefile_rules$'
+    ' Makefile | command grep -v -E 'asan$|test_clap$|test_makefile_rules$' | awk '!seen[$0]++'
 }
 
 GATES=$(discover_gates)
@@ -76,6 +88,25 @@ for t in $GATES; do
 done
 
 echo
+# R202: the discovery gate is a shell script with no ./build/ invocation, so
+# the awk above cannot find it. Run it here explicitly: a broken gate list
+# would otherwise silently shrink what the whole suite covers, which is the
+# one failure mode a suite cannot detect about itself.
+disc_out=$(bash tests/test_suite_discovery.sh 2>&1)
+disc_rc=$?
+if [ $disc_rc -eq 0 ]; then
+    disc_n=$(printf '%s\n' "$disc_out" | command grep -oE '[0-9]+ checks' | \
+             command grep -oE '^[0-9]+' | tail -1)
+    printf "  %-26s OK   %s checks\n" "test_suite_discovery" "${disc_n:-ok}"
+    pass=$((pass + 1))
+else
+    printf "  %-26s FAIL\n" "test_suite_discovery"
+    printf '%s\n' "$disc_out" | command grep -E '^\s*\[FAIL\]' | head -3 | sed 's/^/        /'
+    fail=$((fail + 1))
+    failed_gates="$failed_gates test_suite_discovery"
+fi
+echo
+
 sel_out=$(./build/wb_selftest 2>&1)
 sel_rc=$?
 sel_fails=$(printf '%s\n' "$sel_out" | command grep -c '^\s*\[FAIL\]')

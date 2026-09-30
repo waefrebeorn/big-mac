@@ -57,6 +57,12 @@ static stats_t frame_stats(const uint8_t *px, int w, int h) {
 
 #define W 100
 #define H 100
+/* R201: the rotation checks render at 200x200 and 300x300, so the scratch
+ * buffer has to be the largest of them. Sizing it W*H and then rendering
+ * wider segfaulted - a test bug, not a renderer bug, but worth stating
+ * because "the gate crashed" is not a measurement. */
+#define BIGW 300
+#define BIGH 300
 
 /* A one-layer animation. Opacity 100 and scale [100,100] are the schema's
  * "not animated" forms; the point is that both are wrapped in the property
@@ -115,7 +121,7 @@ static const char *JSON_ANIM =
       "\"s\":{\"a\":0,\"k\":[20,20]}},\"shapes\":[]}]}";
 
 int main(void) {
-    uint8_t rgba[W*H*4];
+    uint8_t rgba[BIGW*BIGH*4];
     stats_t st;
 
     printf("=== Lottie JSON property format (R199) ===\n\n");
@@ -369,6 +375,214 @@ int main(void) {
         CHECK(fabs(st.cx - 60.0) <= 0.5,
               "the curve holds the previous value instead of collapsing to 0");
         wb_lottie_destroy(lk);
+    }
+
+    /* ---- 11. the full transform: anchor, rotation, skew -------------------
+     *
+     * R201. The spec (lottie-spec 1.0, Helpers / Transform) requires
+     *
+     *   1. translate -a   2. scale s/100
+     *   3. if sk != 0: rotate -sa, skew x by tan(-sk), rotate sa
+     *   4. rotate -r      5. translate p
+     *
+     * and warns that "to make the anchor point properly line up with the
+     * center of location, p and a should have the same value". Before this,
+     * "a" was parsed by nobody, so every layer with an anchor was drawn at p
+     * instead of p with the anchor applied - and Bodymovin writes an anchor on
+     * essentially every real layer.
+     */
+    printf("\n  -- anchor / rotation / skew follow the spec's order --\n");
+    {
+        /* a = p = [50,50], the spec's own "line up" case, with no rotation or
+         * scale. The rect must land exactly where it did before the anchor
+         * existed: an anchor equal to the position is a no-op. */
+        const char *json =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"r\",\"ks\":{"
+              "\"a\":{\"a\":0,\"k\":[50,50]},"
+              "\"o\":{\"a\":0,\"k\":100},"
+              "\"p\":{\"a\":0,\"k\":[50,50]},"
+              "\"r\":{\"a\":0,\"k\":0},"
+              "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[]}]}";
+        void *la2 = wb_lottie_create();
+        wb_lottie_load_json(la2, json, (int)strlen(json));
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(la2, rgba, W, H, 0.0f);
+        st = frame_stats(rgba, W, H);
+        printf("     a == p == [50,50]      -> centroid (%.1f, %.1f)\n", st.cx, st.cy);
+        CHECK(fabs(st.cx - 50.0) <= 0.5 && fabs(st.cy - 50.0) <= 0.5,
+              "an anchor equal to the position is a no-op");
+        wb_lottie_destroy(la2);
+    }
+    {
+        /* A NON-zero anchor with an otherwise identical layer.
+         *
+         * The anchor is a pivot INSIDE the layer's box, and the box is drawn
+         * from (0,0) to (w,h) in the layer's own frame. Moving the anchor from
+         * (50,50) to (60,50) therefore translates the whole layer by -10 in x
+         * and nothing in y: the centre goes from 50 to 40. Ignoring the anchor
+         * entirely would give 50 - a 10px error, which is the whole point of
+         * the property.
+         *
+         * With a = [60,50] and p = [50,50] the box's origin lands at
+         * p - a = (-10, 0), so it spans x -10..90, clipped by the 100px
+         * frame to 0..90: a visible centroid of 45, and a span of 90 rather
+         * than 100. Both numbers carry the claim.
+         *
+         * The first version of this assertion expected 20, having reasoned as
+         * if the rect were centred on the layer's ORIGIN. That convention
+         * contradicts the spec's "p and a should have the same value" being a
+         * no-op, and it disagreed with the anchorless fixtures, which the
+         * earlier 46 checks all depend on. Convention B is the one both
+         * families satisfy. */
+        const char *json =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"r\",\"ks\":{"
+              "\"a\":{\"a\":0,\"k\":[60,50]},"
+              "\"o\":{\"a\":0,\"k\":100},"
+              "\"p\":{\"a\":0,\"k\":[50,50]},"
+              "\"r\":{\"a\":0,\"k\":0},"
+              "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[]}]}";
+        void *la3 = wb_lottie_create();
+        wb_lottie_load_json(la3, json, (int)strlen(json));
+        memset(rgba, 0, sizeof rgba);
+        wb_lottie_render_frame(la3, rgba, W, H, 0.0f);
+        st = frame_stats(rgba, W, H);
+        int w_span = st.maxx - st.minx + 1;
+        printf("     a = [60,50], p = [50,50] -> centroid (%.1f, %.1f), span %d\n",
+               st.cx, st.cy, w_span);
+        (void)w_span;
+        CHECK(fabs(st.cx - 45.0) <= 0.5,
+              "a non-zero anchor shifts the layer by -a (the property is read)");
+        CHECK(fabs(st.cy - 50.0) <= 0.5, "and leaves the untouched axis alone");
+        CHECK(w_span < 100, "and the 10px shift clips the layer against the frame");
+        wb_lottie_destroy(la3);
+    }
+    {
+        /* Rotation. 90 degrees clockwise turns a 100x100 rect into the same
+         * box - useless. 100x40 at 90 degrees becomes 40x100, so the drawn
+         * bounding box must swap its axes. That is a checkable, non-degenerate
+         * signature that the rotation reached the rasteriser. */
+        const char *mk[] = {
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":200,\"h\":200,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"r\",\"ks\":{"
+              "\"a\":{\"a\":0,\"k\":[100,100]},"
+              "\"o\":{\"a\":0,\"k\":100},"
+              "\"p\":{\"a\":0,\"k\":[100,100]},"
+              "\"r\":{\"a\":0,\"k\":%s},"
+              "\"s\":{\"a\":0,\"k\":[100,40]}},\"shapes\":[]}]}",
+            NULL };
+        int deg[2] = { 0, 90 };
+        int w_span2[2], h_span2[2];
+        for (int i = 0; i < 2; i++) {
+            char buf[900];
+            snprintf(buf, sizeof buf, mk[0], deg[i] == 0 ? "0" : "90");
+            void *lr = wb_lottie_create();
+            wb_lottie_load_json(lr, buf, (int)strlen(buf));
+            memset(rgba, 0, sizeof rgba);
+            wb_lottie_render_frame(lr, rgba, 200, 200, 0.0f);
+            stats_t s2 = frame_stats(rgba, 200, 200);
+            w_span2[i] = s2.maxx - s2.minx + 1;
+            h_span2[i] = s2.maxy - s2.miny + 1;
+            printf("     rotation %3d deg -> drawn %3d x %3d px, centroid (%.1f, %.1f)\n",
+                   deg[i], w_span2[i], h_span2[i], s2.cx, s2.cy);
+            wb_lottie_destroy(lr);
+        }
+        /* scale [100,40] on a 100x100 local box: 100 wide, 40 tall. */
+        CHECK(w_span2[0] > 90 && h_span2[0] < 50,
+              "at 0 degrees a 100x40 scale draws a wide, short box");
+        CHECK(h_span2[1] > 90 && w_span2[1] < 50,
+              "at 90 degrees the same box is TALL - rotation reaches the raster");
+    }
+    {
+        /* Animated rotation: r sweeps 0 -> 90 over 30 frames. Halfway the box
+         * is diagonal, so its bounding box is wider AND taller than at either
+         * end. If "r" keyframes were ignored the box would never change. */
+        const char *json =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":300,\"h\":300,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"r\",\"ks\":{"
+              "\"a\":{\"a\":0,\"k\":[150,150]},"
+              "\"o\":{\"a\":0,\"k\":100},"
+              "\"p\":{\"a\":0,\"k\":[150,150]},"
+              "\"r\":{\"a\":1,\"k\":[{\"t\":0,\"s\":[0]},{\"t\":30,\"s\":[90]}]},"
+              "\"s\":{\"a\":0,\"k\":[100,40]}},\"shapes\":[]}]}";
+        void *la4 = wb_lottie_create();
+        wb_lottie_load_json(la4, json, (int)strlen(json));
+        /* Sampled at frame 7 (~21 degrees), not the midpoint. The bounding
+         * box of a w x h rect rotated by t is w*|cos t| + h*|sin t|, which
+         * PEAKS at atan(h/w) = 21.8 degrees and then narrows again - at 45
+         * degrees it is already back to 99. So "the midpoint is widest" is
+         * false, and an assertion built on it fails against a correct
+         * renderer. The peak is sampled instead. */
+        int spans[3];
+        int fr[3] = { 0, 7, 29 };
+        for (int i = 0; i < 3; i++) {
+            memset(rgba, 0, sizeof rgba);
+            wb_lottie_render_frame(la4, rgba, 300, 300, (float)fr[i] / 30.0f);
+            stats_t s2 = frame_stats(rgba, 300, 300);
+            spans[i] = s2.maxx - s2.minx + 1;
+            printf("     frame %2d (r = %2d deg) -> width %3d px\n",
+                   fr[i], (int)(fr[i] * 3), spans[i]);
+        }
+        wb_lottie_destroy(la4);
+        CHECK(spans[0] > 90, "at frame 0 the box is wide");
+        /* The peak is the diagonal, sqrt(100^2 + 40^2) = 107.7. */
+        CHECK(spans[1] > 104 && spans[1] < 110,
+              "near 22 degrees the box is as wide as its diagonal");
+        CHECK(spans[1] > spans[2] + 50, "and it narrows again as the sweep goes on");
+        CHECK(spans[2] < 60, "by frame 29 it is tall and narrow");
+    }
+
+    /* ---- 12. skew is composed, not just parsed ---------------------------
+     *
+     * Written because mutation M8 - deleting the entire skew branch from
+     * compose_matrix - passed the gate 56/0. No fixture set "sk", so the skew
+     * steps were composed and never once observed. An unexercised branch that
+     * a deletion survives is not a tested branch.
+     *
+     * A 100x100 box skewed 45 degrees about its centre. The spec's step 3 is
+     * "rotate by -sa, skew x by tan(-sk), rotate by sa", and CSS skewX(k) is
+     * the matrix (1, 0, k, 1, 0, 0) - c = k, i.e. y' = k*x + y. So the shear
+     * makes the box TALLER, not wider: 100 + 100*tan(45) = 200 tall, still
+     * 100 wide. The first version of this assertion predicted the opposite
+     * (200 x 100) and failed against a correct implementation; the two are
+     * easy to confuse, which is exactly why the branch needs a fixture.
+     */
+    printf("\n  -- skew widens the box by h*tan(sk) --\n");
+    {
+        const char *tmpl =
+            "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":300,\"h\":300,"
+            "\"layers\":[{\"ty\":0,\"nm\":\"r\",\"ks\":{"
+              "\"a\":{\"a\":0,\"k\":[150,150]},"
+              "\"o\":{\"a\":0,\"k\":100},"
+              "\"p\":{\"a\":0,\"k\":[150,150]},"
+              "\"r\":{\"a\":0,\"k\":0},"
+              "\"sk\":{\"a\":0,\"k\":%s},"
+              "\"sa\":{\"a\":0,\"k\":0},"
+              "\"s\":{\"a\":0,\"k\":[100,100]}},\"shapes\":[]}]}";
+        const char *deg[2] = { "0", "45" };
+        int wid[2], hei[2];
+        for (int i = 0; i < 2; i++) {
+            char buf[900];
+            snprintf(buf, sizeof buf, tmpl, deg[i]);
+            void *lk2 = wb_lottie_create();
+            wb_lottie_load_json(lk2, buf, (int)strlen(buf));
+            memset(rgba, 0, sizeof rgba);
+            wb_lottie_render_frame(lk2, rgba, 300, 300, 0.0f);
+            stats_t s3 = frame_stats(rgba, 300, 300);
+            wid[i] = s3.maxx - s3.minx + 1;
+            hei[i] = s3.maxy - s3.miny + 1;
+            printf("     skew %2s deg -> drawn %3d x %3d px\n", deg[i], wid[i], hei[i]);
+            wb_lottie_destroy(lk2);
+        }
+        CHECK(wid[0] > 90 && wid[0] < 110, "skew 0 leaves the box square");
+        CHECK(hei[0] > 90 && hei[0] < 110, "and the same height");
+        /* CSS skewX shears y as a function of x: the HEIGHT grows by
+         * w*tan(sk) = 100, and the width is untouched. */
+        CHECK(wid[1] > 90 && wid[1] < 110,
+              "skew 45 leaves the width at 100 px");
+        CHECK(hei[1] > 190 && hei[1] < 210,
+              "and stretches the height to w*tan(sk) = 200 px");
     }
 
     /* ---- 10. a hold keyframe steps instead of interpolating -------------- */

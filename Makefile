@@ -356,6 +356,17 @@ build/wb_test_makefile_rules: build/tools/test_makefile_rules.o
 test_makefile_rules: build/wb_test_makefile_rules
 	./build/wb_test_makefile_rules Makefile
 
+# R202: the suite's own gate discovery. test_makefile_rules checks the
+# Makefile's structure; this checks that wb_suite.sh actually finds every gate
+# in it exactly once. The awk state machine that did the discovery reset its
+# current target only on a line beginning "test_", so 192 names came out for
+# 179 gates - test_g1 eleven times - and 13 of the suite's runs were repeats
+# of a gate already run.
+# This target is deliberately NOT discovered by that awk (it has no ./build/
+# invocation), so wb_suite.sh runs it explicitly.
+test_suite_discovery:
+	@bash tests/test_suite_discovery.sh
+
 # R181: the same gate under AddressSanitizer, for the defects a value check
 # cannot see. Built in a separate tree so a sanitized object can never reach a
 # shipped binary. See the SAN=address hook at the top of this file.

@@ -930,6 +930,66 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R192 - the unit parameter framework, and three real EQ bugs underneath it
+- `docs/R192-unit-parameter-framework.md`
+- Researched the design against CLAP `clap_param_info` (plain, not normalized),
+  the VST3 parameter spec (normalized on the wire, `getParamStringByValue` must
+  answer for every value), and the JUCE guidance on audio-thread state (a plain
+  atomic array, not a lock or a ValueTree).
+- New: `include/wbus/wb_param.h`, `src/wb_param.c`. Units declare a static
+  metadata table and get all six vtable callbacks wired.
+- A malformed table is rejected at create: non-finite range, min >= max, or a
+  default outside its own range is a hard NULL, not a warning.
+- EQ converted: 8 parameters (4 gains in dB, 4 frequencies in Hz). Defaults
+  reproduce the previous band frequencies exactly, so no existing unit changes sound.
+- R191's "all 8 units pass 0,0,0" was WRONG: five (bitcrush, chorus, fm,
+  multiband) already had working parameter callbacks; only drum/sampler/clap are
+  NULL. My detector matched `0, 0, 0` which five of them contain for the `note`
+  slot. R191's lesson, repeated.
+- Those five take NORMALIZED 0..1. The vtable contract is unchanged; the new
+  table underneath stores PLAIN (per CLAP). A unit with a table adapts between
+  them, and the adapter is gated in both directions.
+- FIVE EQ BUGS the new gate caught, all dormant because the gain was unreachable:
+  1. peaking bands did nothing - `2*(-(1-cos))` instead of `-2cos`; a -12 dB cut
+     at its own 400 Hz centre measured +0.12 dB
+  2. shelves diverged to NaN - `2*A*sqrt(A)*sin(w0)` instead of `2*sqrt(A)*alpha`;
+     measured |pole| = 3.68 at -12 dB. DC gain now exact at -6/-12/-24 dB
+  3. `biquad_init(&e->bq[i], ...)` wrote only the LEFT channel after the R191
+     per-channel change, and reset the delay line on every parameter change
+  4. the four FREQUENCY parameters were decorative - process() copied gains only,
+     so 4 of 8 parameters did nothing. set_param returned 1 and get returned 260;
+     only probing the OUTPUT showed the corner had not moved
+  5. the a0 guard: the first fix returned early and skipped the other channel
+- FOURTH defect, in the engine: `wb_engine_set_insert_param` passed the insert id
+  where a parameter name belonged and ignored its own index, so every built-in
+  insert automation was a silent no-op. Now addressed by index, as CLAP and VST3 do.
+- Two gate bugs found by the gate: the probe sat on the shelf corner (where a
+  shelf gives half its gain by design), and earlier clamping checks had left the
+  2 kHz band at +12 dB, leaking into the audibility section. It now runs on a
+  fresh unit.
+- Gate: `test_unit_params` 59 checks / 0 failures.
+- Full suite 169 pass / 9 fail of 178 (900s). The SAME 9 gates as R190:
+  test_anim2, test_autoreframe, test_dvd_author, test_export_mv, test_lottie,
+  test_mv, test_sampler_inst, test_stem_split, test_youtube_upload. No
+  regressions; +1 gate. (R190's own summary named only 4 of the 9, which briefly
+  made 5 pre-existing failures look new — the report under-reports, the suite
+  does not.)
+- Mutation 8/8 caught against a byte-verified tree, including M7 (the frequency
+  regression that every value-based check passes) and M6 (R191's shared-state
+  defect, so the EQ is now guarded against the previous cycle's bug too).
+- Three more gate bugs found by the gate: a block that asserted without ever
+  calling set_param; a physically backwards shelf assertion (raising the corner
+  WIDENS a low shelf's cut); and a symmetric dB range that cannot test its own
+  midpoint (moved to the asymmetric frequency range).
+- The mutation harness itself was a defect: it edited the tree in place and
+  restored from memory, so KILLING it mid-run silently discarded three real
+  fixes. Now it snapshots to disk, verifies all 8 anchors before touching
+  anything, and reports a missing anchor as SKIPPED rather than silently absent.
+  Same class as R190's 11/10: an interrupted run must not report success.
+- NOT done: bitcrush/chorus/fm/multiband have no parameter TABLE, so their values
+  still cannot be enumerated or persisted; `wb_eq` is still a second EQ beside
+  `WB_AUDIO_FX_EQ`; the UI draws none of this; `wb_macro_rack.c` unaudited.
+
 ## R191 - the audit, and a bigger finding than the one I went looking for
 - `docs/R191-shared-state-audit.md`
 - R190 proposed an audit over another instance hunt. This is it, over

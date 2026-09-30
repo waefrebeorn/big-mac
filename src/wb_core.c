@@ -14,6 +14,7 @@
 #include <pthread.h>
 
 #include "wb_unit.h"
+#include "wbus/wb_param.h"
 
 #include "wbus.h"
 #include "wbus_cmd.h"
@@ -1000,10 +1001,26 @@ void wb_engine_set_insert_param(wb_engine *e, int track, int slot, int param, fl
         /* CLAP plugin param: route via the CLAP host (future work). */
         return;
     }
-    /* built-in units: use the vtable's set_param */
+    /* Built-in units: address the parameter by INDEX, the way CLAP and VST3 do.
+     *
+     * R192: this used to call
+     *     wb_unit_set_param(id, inst, id, value);
+     * which passed the INSERT ID ("eq") where a parameter NAME belongs, and
+     * ignored `param` entirely. No unit has a parameter named after its own id,
+     * so every built-in insert automation was a silent no-op: the call returned
+     * without complaint and the sound never moved.
+     *
+     * `value` is PLAIN here, matching the vtable's documented contract and the
+     * rest of the framework. VST3 above is normalized because that is what the
+     * VST3 ABI requires; the two are not interchangeable and must not be
+     * confused. */
+    void *inst = e->rtracks[track].inserts[slot];
+    if (inst && wb_unit_param_set_at(inst, param, value)) return;
+    /* Fall back to the name path for a unit that predates the parameter
+     * framework (its vtable has set_param but no table behind it). */
     const wb_unit *u = id ? wb_unit_find(id) : NULL;
     if (u && u->vt->set_param) {
-        wb_unit_set_param(id, e->rtracks[track].inserts[slot], id, value);
+        wb_unit_set_param(id, inst, id, value);
     }
 }
 

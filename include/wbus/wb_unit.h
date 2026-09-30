@@ -23,7 +23,17 @@ typedef struct wb_unit_vtable {
     void  (*process)(void *inst, wb_sample *L, wb_sample *R, uint32_t n);
     /* optional: react to a MIDI note (drums/arpeggiators). May be NULL. */
     void  (*note)(void *inst, int note, int vel);
-    /* optional: expose a named parameter (0..1 normalized). May be NULL. */
+    /* Optional: expose a named parameter as 0..1 NORMALIZED. May be NULL.
+     *
+     * This is the pre-existing convention and it is unchanged by R192: the
+     * bitcrush, chorus, fm and multiband units all read `v` as 0..1 and scale
+     * it themselves ("0..1 -> 1..32 taps", "v*25.0f"). A unit that keeps a
+     * parameter TABLE (see wbus/wb_param.h) stores PLAIN values, and its three
+     * callbacks here convert between the two. Do not change this to plain
+     * without converting every existing implementor at the same time.
+     *
+     * For new code, prefer the table plus wb_unit_param_set()/get(), which are
+     * plain, carry their range, and can be persisted. */
     int   (*has_param)(const void *inst, const char *name);
     void  (*set_param)(void *inst, const char *name, float v01);
     float (*get_param)(const void *inst, const char *name);

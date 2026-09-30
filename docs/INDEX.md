@@ -929,3 +929,44 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   test_youtube_upload.
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
+
+## R191 - the audit, and a bigger finding than the one I went looking for
+- `docs/R191-shared-state-audit.md`
+- R190 proposed an audit over another instance hunt. This is it, over
+  tests/mut/audit_shared_filter_state.py.
+- THE SCAN WAS WRONG FIRST. v1 matched process functions whose parameters were named
+  like *_l / *_r, so wb_mastering_process(void*, wb_sample *out_l, wb_sample *out_r, ...) -
+  the exact function R190 was about - did not match. It reported 2 candidates where it
+  should have found 4. A scan that misses its own motivating example proves nothing; the
+  rewrite matches on shape and validates against both known cases before reporting anything.
+  Its own control was wrong first too (it looked for the literal name "mastering_process"
+  and reported a miss on wb_master_adv.c, which was the control's bug, not the scan's).
+- THREE CANDIDATES: wb_eq.c wb_eq_process (biquad bq[4]), wb_eq.c u_eq_process,
+  wb_macro_rack.c filter_process (wb_biquad).
+- MEASURED: wb_eq DOES share its biquad state between channels
+  (l=biquad_tick(&e->bq[b],l); r=biquad_tick(&e->bq[b],r) on the same state, and
+  biquad_tick mutates x1,x2,y1,y2) - but it is INERT. All four bands default to gain 0, so
+  the coefficients pass through and the delay line is never read. A fidelity probe reported
+  0.01% difference. The defect is real and dormant.
+- THE BIGGER FINDING: wb_unit_vtable provides has_param / set_param / get_param, and ALL 8
+  registered units pass 0, 0, 0 for all three - bitcrush, chorus, drums, eq, fm, sampler,
+  clap. The parameter framework exists in the ABI and is implemented by nobody.
+- There are also TWO EQs: WB_AUDIO_FX_EQ in wb_audio_fx.c (real low/mid/high gains,
+  reachable from the agent via `edit-audio-fx <t> <c> <slot> eq <lo> <mid> <hi>`) and
+  wb_eq in wb_eq.c (registered as a unit, with no way to set any band). The dead one is what
+  the unit registry exposes.
+- NOT DONE, deliberately: implementing the parameter callbacks is a design decision across
+  8 units and a public ABI, and doing it from an audit would mean inventing parameter names
+  and ranges for every effect - the guessing R186 refused. wb_eq's shared state is not fixed
+  because it is unreachable while the unit has no parameters; recorded so whoever makes the
+  EQ settable knows the state is already wrong. wb_macro_rack.c is UNAUDITED - named, not
+  counted.
+- UNRELATED REGRESSION CAUGHT BY R184's GATE: removing the temporary probe left a duplicated
+  recipe line for build/wb_test_subtitle_translate, introduced by R188's rewiring. The gate
+  reported it on the first build ("contains 2 lines that each write -o $@"). Fixed;
+  test_subtitle_translate went from broken to 27/27.
+- Full suite: 168 pass / 9 fail of 177 (249s).
+- The theme: inert code and dead configuration are the same failure as a wrong value - both
+  are computed, registered, and never exercised. The R182 wb_sample_slice shape at a larger
+  scale, except the emptiness is structural rather than a threshold mistake, and it took an
+  audit rather than a failing test to see it, because nothing was failing.

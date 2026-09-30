@@ -1395,7 +1395,6 @@ build/tests_test_subtitle_translate.o: tests/test_subtitle_translate.c
 
 build/wb_test_subtitle_translate: build/tests_test_subtitle_translate.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
-	$(CXX) $(CXXFLAGS) $(INC) -o $@ $^ -lm $(LIBS)
 
 test_subtitle_translate: build/wb_test_subtitle_translate
 	./build/wb_test_subtitle_translate

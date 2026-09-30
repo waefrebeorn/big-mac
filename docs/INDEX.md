@@ -930,6 +930,46 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R194 - the DVD gate that could not compile, and four API defects under it
+- Full suite 184 passed / 8 failed. `test_dvd_author` is the gate fixed this
+  cycle; the other 8 are the same 8 that failed at R193. No regressions.
+- `docs/R194-dvd-author-api-split.md`
+- `test_dvd_author` failed to build with 7 errors. All seven traced to one root
+  cause: `src/wb_dvd_author.c` included NO project header, so it carried private
+  copies of the DVD types, and they had drifted from the public ones.
+- FOUR REAL API DEFECTS fixed:
+  1. `wb_dvd_button` was 5 fields in the header and 9 in the .c. A caller could
+     not set a chapter target or any of the four nav links, and the two
+     disagreed about sizeof(). Now declared once, in the header.
+  2. `wb_dvd_video_std` / `wb_dvd_aspect` existed only inside the .c, so
+     DVD_VIDEO_NTSC and DVD_ASPECT_16X9 were unreachable to any caller.
+  3. `set_video_standard` and `set_aspect_ratio` were implemented but never
+     declared - and they are the only route to choosing NTSC/PAL, which the
+     encoder reads when it builds the ffmpeg command.
+  4. `struct wb_dvd_project` was forward-declared with no typedef and defined
+     as an ANONYMOUS struct - a different type with the same name. Also removed
+     a verbatim duplicate of `wb_dvd_vm`.
+- Checked "DVDVIDEO-VMG" against the published VMG IFO layout: it is the spec's
+  own 12-byte identifier at offset 0, and the version/region/volume offsets in
+  generate_vmg_ifo() all match. My placeholder suspicion was wrong.
+- Gate rewritten: the old one had five `CHECK(1, ...)` calls that cannot fail.
+  Now 48 checks covering the public API's shape and size, setter refusal paths,
+  title/chapter counting, and the IFO's actual bytes.
+- One expectation of mine the code was right about: the getters return 0 for
+  NULL, not -1. A count of nothing is zero; -1 would collide with "error". Test
+  corrected, not code.
+- Hermetic: the gate provisioned its own 720x480 menu image with ffmpeg. Before
+  that, a missing /tmp/dvd_menu.png made the VMG IFO checks fail for a reason
+  that had nothing to do with the IFO.
+- MUTATION 5/6 on the first run; 6/6 after the fix. The miss is the valuable part. M5 wrote a per-title VTS IFO
+  on the encode-failure path, but `ifo_path` still held the BUP path there, so it
+  overwrote VIDEO_TS.BUP with a DVDVIDEO-VTS document. Every check passed: both
+  IFOs are 2048 bytes, so "the BUP is the same size as the IFO" stayed true while
+  the backup was silently destroyed. Count-versus-content, third time, hardest.
+  The gate now reads the BUP's header bytes. Re-run: 6/6 CAUGHT, tree verified.
+- NOT done: target_chapter and the four nav links are stored and never read; the
+  DVD VM instruction encoder (wb_dvd_vm_emit_*) has no gate at all.
+
 ## R192 - the unit parameter framework, and three real EQ bugs underneath it
 - `docs/R192-unit-parameter-framework.md`
 - Researched the design against CLAP `clap_param_info` (plain, not normalized),

@@ -20,6 +20,13 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+/* R194: this file included NO project header, which is why it carried its own
+ * private copies of wb_dvd_format, wb_dvd_video_std, wb_dvd_aspect and
+ * wb_dvd_button - the public declarations were simply not visible here, and the
+ * wb_dvd_button copy had drifted to a different field count from the header's.
+ * It now includes the real header and uses the public types. */
+#include "wbus/wbus_compositor.h"
+
 /* ---- Constants ---- */
 
 #define DVD_VIDEO_LBA_SIZE      2048
@@ -116,29 +123,12 @@
 
 /* ---- Data structures ---- */
 
-typedef enum {
-    DVD_FORMAT_DVD5 = 0,
-    DVD_FORMAT_DVD9,
-    DVD_FORMAT_BD25,
-    DVD_FORMAT_BD50
-} wb_dvd_format;
-
-typedef enum {
-    DVD_VIDEO_NTSC = 0,
-    DVD_VIDEO_PAL
-} wb_dvd_video_std;
-
-typedef enum {
-    DVD_ASPECT_4X3 = 0,
-    DVD_ASPECT_16X9
-} wb_dvd_aspect;
-
-typedef struct {
-    float x, y, w, h;
-    int target_title;   /* 1-based title number, 0 = none */
-    int target_chapter; /* 1-based chapter, 0 = first */
-    int up, down, left, right; /* button group links */
-} wb_dvd_button;
+/* R194: wb_dvd_format, wb_dvd_video_std, wb_dvd_aspect and wb_dvd_button all
+ * used to be private typedefs here, shadowing shorter, incompatible versions in
+ * the public header. The header's wb_dvd_button had five fields while this one
+ * had nine, so the two disagreed about the size of the type and no caller could
+ * set a chapter or a nav link. They are now declared once, in
+ * wbus/wbus_compositor.h, and this file uses the public ones. */
 
 typedef struct {
     char video_path[512];
@@ -185,7 +175,12 @@ typedef struct {
     int button_number;   /* button number within group */
 } wb_dvd_highlight;
 
-typedef struct {
+/* R194: this was an ANONYMOUS struct typedef, so it defined a completely
+ * different type from the `struct wb_dvd_project` the public header forward
+ * declares - same name, unrelated layout. Giving it the tag makes the
+ * implementation's type and the API's type the same type, which is what lets
+ * this file include the header at all. */
+struct wb_dvd_project {
     wb_dvd_format format;
     wb_dvd_video_std video_std;
     wb_dvd_aspect aspect;
@@ -215,7 +210,7 @@ typedef struct {
     /* Status */
     int error;
     char error_msg[256];
-} wb_dvd_project;
+};  /* struct wb_dvd_project (the typedef lives in the header) */
 
 /* ---- Endian helpers ---- */
 
@@ -276,7 +271,7 @@ static void rgb_to_ycbcr(uint8_t r, uint8_t g, uint8_t b,
 wb_dvd_project *wb_dvd_author_create(void) {
     wb_dvd_project *p = (wb_dvd_project *)calloc(1, sizeof(wb_dvd_project));
     if (!p) return NULL;
-    p->format = DVD_FORMAT_DVD5;
+    p->format = WB_DVD_FORMAT_DVD5;
     p->video_std = DVD_VIDEO_NTSC;
     p->aspect = DVD_ASPECT_4X3;
     p->title_count = 0;
@@ -573,10 +568,12 @@ static void make_link_pgcn_cmd(uint8_t *cmd, int pgcn) {
 
 /* ---- DVD Virtual Machine (full instruction encoder) ---- */
 
-typedef struct wb_dvd_vm {
-    uint16_t gprm[VM_NUM_GPRM];
-    uint16_t sprm[VM_NUM_SPRM];
-} wb_dvd_vm;
+/* R194: this duplicated the header's wb_dvd_vm verbatim. The header's version
+ * uses the literal sizes 16 and 24; this one used VM_NUM_GPRM / VM_NUM_SPRM,
+ * which happen to be the same numbers today. They were two definitions of one
+ * type, so including the header was a redefinition error, and if the constants
+ * had ever diverged the two would have silently disagreed about the size of the
+ * DVD VM register file. Removed; the header's is authoritative. */
 
 void wb_dvd_vm_init(wb_dvd_vm *vm) {
     if (!vm) return;
@@ -1258,7 +1255,7 @@ int wb_dvd_author_export(wb_dvd_project *p, const char *output_dir, int format) 
 
     /* Create directory structure */
     char path[1024];
-    if (format >= DVD_FORMAT_BD25) {
+    if (format >= WB_DVD_FORMAT_BD25) {
         snprintf(path, sizeof(path), "%s/BDMV", output_dir);
         mkdir(path, 0755);
         snprintf(path, sizeof(path), "%s/BDMV/PLAYLIST", output_dir);

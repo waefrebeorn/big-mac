@@ -809,9 +809,34 @@ int wb_preview_get_frame(struct wb_preview *p, uint8_t *out_rgba);
 void wb_preview_destroy(struct wb_preview *p);
 
 /* ---- DVD/Blu-ray authoring (R090) ---- */
+/* R194: the forward declaration below had no matching typedef, so the public
+ * API spelled the type `struct wb_dvd_project *` while the implementation used
+ * the bare `wb_dvd_project *` everywhere. Including this header alongside the
+ * implementation was therefore impossible - every function came back with
+ * conflicting types. The typedef is added so both spellings name one type. */
 struct wb_dvd_project;
+typedef struct wb_dvd_project wb_dvd_project;
+/* R194: these three were private typedefs inside src/wb_dvd_author.c, so the
+ * public header offered callers a wb_dvd_button with five fields while the
+ * implementation read a nine-field struct of the same name. A caller could not
+ * express a chapter target or any of the four navigation links, and the header
+ * and the .c disagreed about sizeof() the type. They now live here, once, and
+ * the .c includes this header instead of redefining them.
+ *
+ * NOTE on the four nav fields: the implementation stores them but does not yet
+ * read them when it builds the PGC command table - only target_title reaches
+ * the VMG IFO today. They are declared because the struct is written to disk
+ * and callers must be able to set them; the missing consumer is recorded in
+ * docs/R194 rather than papered over by deleting the fields. */
 typedef enum { WB_DVD_FORMAT_DVD5, WB_DVD_FORMAT_DVD9, WB_DVD_FORMAT_BD25, WB_DVD_FORMAT_BD50 } wb_dvd_format;
-typedef struct { float x, y, w, h; int target_title; } wb_dvd_button;
+typedef enum { DVD_VIDEO_NTSC = 0, DVD_VIDEO_PAL } wb_dvd_video_std;
+typedef enum { DVD_ASPECT_4X3 = 0, DVD_ASPECT_16X9 } wb_dvd_aspect;
+typedef struct {
+    float x, y, w, h;
+    int target_title;   /* 1-based title number, 0 = none */
+    int target_chapter; /* 1-based chapter, 0 = first */
+    int up, down, left, right; /* button group links, 0 = none */
+} wb_dvd_button;
 
 struct wb_dvd_project *wb_dvd_author_create(void);
 int wb_dvd_author_add_title(struct wb_dvd_project *p, const char *video_path, const char *audio_path, double duration_sec);
@@ -820,6 +845,13 @@ int wb_dvd_author_set_menu_audio(struct wb_dvd_project *p, const char *audio_pat
 int wb_dvd_author_get_button_count(const struct wb_dvd_project *p);
 int wb_dvd_author_get_title_count(const struct wb_dvd_project *p);
 int wb_dvd_author_set_chapters(struct wb_dvd_project *p, int title_idx, const double *times, int count);
+/* R194: implemented in wb_dvd_author.c since before the DVD gate existed, but
+ * never declared here - the test could not call them, and neither can a
+ * caller. They are the only way to choose NTSC vs PAL or 4:3 vs 16:9, which
+ * the encoder reads (wb_dvd_author_export formats the ffmpeg command with
+ * p->video_std). */
+int wb_dvd_author_set_video_standard(struct wb_dvd_project *p, int standard);
+int wb_dvd_author_set_aspect_ratio(struct wb_dvd_project *p, int aspect);
 int wb_dvd_author_export(struct wb_dvd_project *p, const char *output_dir, int format);
 const char *wb_dvd_author_get_error(struct wb_dvd_project *p);
 void wb_dvd_author_destroy(struct wb_dvd_project *p);

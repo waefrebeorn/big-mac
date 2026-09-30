@@ -82,6 +82,16 @@ for t in $GATES; do
     else
         printf "  %-26s FAIL\n" "$t"
         printf '%s\n' "$out" | command grep -E '^\s*\[FAIL\]' | head -3 | sed 's/^/        /'
+        # R206: a gate that fails WITHOUT a [FAIL] line has been unexplained
+        # three times (test_launchpad_mk2 in R202, test_cloud in R204,
+        # test_gltf in R205). The runner reported only the name, so the cause
+        # was never recorded and had to be re-derived each time. The full
+        # output - including make's own errors and anything the binary wrote to
+        # stderr - goes to a per-gate log.
+        printf '%s\n' "$out" > "/tmp/wbgate_$t.log"
+        if ! printf '%s\n' "$out" | command grep -qE '^\s*\[FAIL\]'; then
+            printf "        (no [FAIL] line - full output in /tmp/wbgate_%s.log)\n" "$t"
+        fi
         fail=$((fail + 1))
         failed_gates="$failed_gates $t"
     fi

@@ -930,6 +930,57 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R206 - a gate that was checking `nonzero`, and a suite that could not explain itself
+- Full suite 179 passed / 1 failed. test_autoreframe fixed; test_youtube_upload
+  is now the ONLY failure and the only gate never measured.
+- `docs/R206-autoreframe-fixture-and-blind-runner.md` | `tests/mut/mut_autoreframe.py`
+- PART 1, THE SUITE COULD NOT EXPLAIN THREE FAILURES. test_launchpad_mk2 (R202),
+  test_cloud (R204) and test_gltf (R205) each failed in-suite, passed standalone,
+  and the runner printed the gate name and NOTHING ELSE - its failure branch only
+  echoed lines matching ^\s*\[FAIL\], and a gate that exits non-zero without
+  printing one has its reason discarded. Every one cost a full re-derivation.
+  The runner now writes the full output to /tmp/wbgate_<gate>.log and says so
+  when there is no [FAIL] line. The first run with this produced a complete
+  "Auto-Reframe: 6/7 passed" trace with the failing assertion named.
+  The transient itself is NOT diagnosed - / and ~ have 357 GB free, nothing
+  changed between runs, and the gates pass in isolation. It is now RECORDABLE,
+  which is what was missing.
+- PART 2, THE FIXTURE WAS WRONG, NOT THE RENDERER. rc == 0 passed and the output
+  was entirely black. The subject was a "center-left" rect at x 200..400; a
+  centered 9:16 crop of 1920x1080 shows only x 657..1264, so overlap was 0 px.
+  The render was CORRECT and CHECK(nonzero) was the thing that was wrong - it
+  asserted some pixel was lit without checking anything was IN the frame.
+- PART 3, THE GATE NOW MEASURES THE REFRAMING. Subject moved to x 400..600 -
+  outside the center crop, inside the crops tracking and thirds produce:
+      center    crop 657..1264  ->    0 lit px (subject cropped out)
+      track     crop 197..804   -> 127806 lit, subject 358x357 at x 493
+      thirds    crop 330..937   -> 127806 lit, subject 358x357 at x 269
+      smoothing 1 frame vs 41   -> 0 lit -> 127806 lit
+      clamp (subject at 1600)   -> subject at x 573..930
+  358x357 is 200px * 1080/607 = 356, one pixel of rounding. Every expectation is
+  computed from the geometry, not copied from a run.
+- TWO WRONG ASSERTIONS. "The clamped crop puts the subject LEFT of centre" - it
+  puts it RIGHT (573..930); the clamp pins the crop right. And every mode was
+  measured from the PREVIOUS mode's settled state, because ar->crop_x is
+  persistent: the 12-frame settle loop converged them all to the same place, and
+  the "ignore the subject" mutation then produced BYTE-IDENTICAL output.
+  Re-init before each mode; thirds moved 493 -> 269.
+- A MUTATION THAT PROVED DEFECTIVE, NOT A GATE THAT PROVED WEAK: the first
+  "ignore the subject" mutant inserted target_x = 0.5f BEFORE the two lines that
+  compute it, so it was overwritten at once. Replacing both lines: 12 -> 9,
+  caught.
+- A VERDICT COMPUTED FROM THE WRONG VARIABLE: the harness read r.returncode from
+  a PIPELINE, which is the last command's status, not make's. That reported four
+  real catches (7/10, 6/10, 9/10) as "survived". It now reads the pass count.
+- M5 IS A PROVEN EQUIVALENCE, NOT A MISS. Removing the normalized crop clamp gives
+  byte-identical output, because crop_x0 is re-clamped in integer pixels a few
+  lines later (if (crop_x0 + crop_w > src_w) crop_x0 = src_w - crop_w;). The
+  clamp is redundant on that path; it is kept and the comment says so. Reported
+  as equivalent, not counted as a catch. Final: 5/6 caught + 1 equivalence.
+- NOT done: test_youtube_upload is the last unmeasured failure in the suite. The
+  transient is undiagnosed. The gate has no fixture for mode == 2 (action
+  tracking, brightest-region). R205's 16 type collisions are unchanged.
+
 ## R205 - a type name that meant two different things
 - Full suite 177 passed / 3 failed. test_sampler_inst 34/35 -> 43/43.
 - Mutation 6/6, tree byte-verified. TWO survivors first, both about what the

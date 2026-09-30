@@ -778,3 +778,34 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
   are performance-only. Not rounded into the score.
 - Temporary probe removed before commit (R167 precedent). Harness at tests/mut/mut_sample_slice.py.
 - 29 gates, 785 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.
+
+## R187 - a gate that could only count, and one that could never pass
+- `docs/R187-count-vs-coordinate.md`
+- Asks whether any existing gate has R186's shape: asserts a COUNT while the defect changes
+  a VALUE. The audit was wrong THREE TIMES before it worked, and that is the substance.
+  - Attempt 1, keyword scan for st_size/rows/bytes: reported "0 flagged across 197" - and
+    could not flag a purpose-built count-only gate either. Two bugs: the guard was
+    fopen(..."w") and the control used fopen(..."wb"), and `len` was too generic.
+  - Attempt 2: control A passed, control B still failed. R186's own gate asserts `na > 0`
+    and `nb >= 2` - plain variable names. An audit phrased in words this codebase does
+    not use cannot find anything, and reports the silence as clean.
+  - Attempt 3, structural: does the gate write an artifact, CLAIM something about it, and
+    never read a value back? First version flagged 12 of 21 - all false positives (a
+    synthesized click-track WAV is an INPUT, not an artifact under test). One remained.
+- FOUND: test_mesh.c writes an OBJ fixture with four known vertices and asserted only
+  vert_count == 4 && tri_count == 2. A loader storing garbage in every coordinate passed
+  unchanged, as did one fanning from the wrong vertex. Root cause: wb_mesh_vert_src has
+  always existed and the gate never called it - no API change needed, only the gate.
+- SECOND FINDING: a PRE-EXISTING FAILING ASSERTION. test_mesh has a Makefile target and a
+  rule and is NOT in the default all: target, so nothing ran it. `CHECK(rc[1] > 90 ...)`
+  has been red since it was written: render_mesh averages over LIT pixels and the renderer
+  shades, so a base of (10,200,10) arrives as (3,81,3). The recolour works - red is 1/27th
+  of green - but the absolute brightness floor was arbitrary. Now a ratio, and test_mesh is
+  IN the default suite so it cannot rot there again.
+- Mutation against the CODE, not the gate - the first script disabled assertions and
+  observed the gate pass, which proves nothing. M1 zeroes every coordinate (counts
+  identical): CAUGHT. M2 fans from the wrong vertex (still 2 tris): CAUGHT. M3 restores
+  the old paint assertion: FAILS, proving it was wrong. 3/3.
+- Audit mutation: 3/3 controls (purpose-built flagged, R186-with-reads-removed flagged,
+  R186-untouched not flagged). AUDIT IS LOAD-BEARING.
+- 30 gates, 808 gate checks, 0 failures; wb_selftest 825 checks, 0 failures.

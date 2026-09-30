@@ -7,6 +7,7 @@
 #include <string.h>
 #include <math.h>
 #include "wbus/wbus_mesh.h"
+#include "wbus/wbus_rast.h"
 
 static int failures = 0, checks = 0;
 #define CHECK(c, m) do { checks++; if (c) printf("  [PASS] %s\n", m); \
@@ -99,7 +100,17 @@ int main(void) {
     /* paint recolors everything */
     wb_mesh_paint(a, 10, 200, 10);
     render_mesh(a, rc);
-    CHECK(rc[1] > 90 && rc[0] < rc[1] / 4, "paint recolors the merged mesh");
+    printf("     after paint(10,200,10): mean rgb = %d,%d,%d\n", rc[0], rc[1], rc[2]);
+    /* R187: this assertion has been failing since before the gate was ever
+     * run in a suite. render_mesh averages over LIT pixels and the renderer
+     * applies its own shading, so a base of (10,200,10) arrives as (3,81,3) -
+     * the recolor is plainly working, red is 1/27th of green. The old test
+     * demanded rc[1] > 90, an absolute brightness the shading never produces,
+     * so it could not pass on correct code. It is now a RATIO, which is what
+     * "recolored green" actually means, plus a floor low enough to survive
+     * shading. The red/green RATIO is the part that was always right. */
+    CHECK(rc[1] > 20 && rc[0] * 8 < rc[1],
+          "paint recolors the merged mesh green (red stays a small fraction)");
     wb_mesh_free(a);
 
     /* obj loader round-trip */
@@ -111,6 +122,45 @@ int main(void) {
     wb_mesh *obj = wb_mesh_load_obj("/tmp/wbmesh_test.obj");
     CHECK(obj && wb_mesh_vert_count(obj) == 4 && wb_mesh_tri_count(obj) == 2,
           "obj loader: quad f-line fan-triangulated to 2 tris");
+
+    /* R187: the count was the ONLY thing checked. A loader that read all four
+     * vertices and stored garbage for every coordinate - or emitted them in
+     * the wrong order, or dropped the z of every vertex - passed this gate
+     * unchanged. The fixture's coordinates are known exactly, so they are
+     * asserted now. wb_mesh_vert_src has always existed; nothing needed
+     * adding to the API, only to the gate. */
+    if (obj) {
+        const wb_rast_vertex *vs = wb_mesh_vert_src(obj);
+        CHECK(vs != NULL, "the loaded mesh exposes its vertices");
+        if (vs) {
+            const float want[4][3] = { {-1,-1,0}, {1,-1,0}, {1,1,0}, {-1,1,0} };
+            int bad = 0, first = -1;
+            for (int v = 0; v < 4; v++) {
+                if (fabsf(vs[v].x - want[v][0]) > 1e-5f ||
+                    fabsf(vs[v].y - want[v][1]) > 1e-5f ||
+                    fabsf(vs[v].z - want[v][2]) > 1e-5f) {
+                    if (first < 0) first = v;
+                    bad++;
+                }
+            }
+            if (bad)
+                printf("     vertex %d is (%g,%g,%g), expected (%g,%g,%g)\n",
+                       first, vs[first].x, vs[first].y, vs[first].z,
+                       want[first][0], want[first][1], want[first][2]);
+            CHECK(bad == 0, "every loaded vertex keeps its exact coordinate");
+        }
+        /* the two triangles must index the first three vertices and the last,
+         * not duplicate one corner - a fan from the wrong origin is still
+         * 2 triangles, which the count check above cannot see. */
+        const wb_rast_tri *ts = wb_mesh_tri_src(obj);
+        CHECK(ts != NULL, "the loaded mesh exposes its triangles");
+        if (ts) {
+            CHECK(ts[0].v0 == 0 && ts[0].v1 == 1 && ts[0].v2 == 2,
+                  "triangle 0 fans from the first vertex");
+            CHECK(ts[1].v0 == 0 && ts[1].v1 == 2 && ts[1].v2 == 3,
+                  "triangle 1 closes the quad to the fourth vertex");
+        }
+    }
     if (obj) wb_mesh_free(obj);
     obj = wb_mesh_load_obj("/tmp/wbmesh_missing.obj");
     CHECK(obj == NULL, "missing file returns NULL");

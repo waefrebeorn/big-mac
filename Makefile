@@ -83,7 +83,7 @@ CORE_OBJS += $(MM_OBJS)
 
 # ---- targets -------------------------------------------------------------
 
-all: build/wb_daw build/wb_render build/wb_selftest build/wb_test_clap build/test-clap/bigmac-test.clap build/wb_sample_seg build/wb_sample_slice build/wb_bpm_detect
+all: build/wb_daw build/wb_render build/wb_selftest build/wb_test_clap build/test-clap/bigmac-test.clap build/wb_sample_seg build/wb_sample_slice build/wb_bpm_detect build/wb_test_mesh
 
 # Objective-C++ (Metal compositor, VST3 module). -fobjc-arc is REQUIRED by
 # module_mac.mm - it #errors without it, which is how R181's first ASan

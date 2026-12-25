@@ -1,0 +1,47 @@
+-- Big Mac as a .WET applet.
+--
+-- The DAW is a Wua script on the .WET framework: a widget tree built with the
+-- same measure/arrange layout a C applet uses, painted by the same VBE path in
+-- WuBuOS (or the in-memory framebuffer when hosted here).  Engine state enters
+-- through the widget tree: the transport buttons rewrite the status label, and
+-- the host watches those widgets and drives the wbus engine from them.
+--
+-- This file is the standard applet surface: wet.applet, ids, onclick handlers.
+-- It runs unchanged inside WuBuOS; the host in tools/ is the headless harness
+-- that proves the file loads, lays out, and reacts to real pointer events.
+
+wet.applet {
+  title = 'Big Mac',
+  width = 880,
+  height = 560,
+
+  content = wet.stack {
+    spacing = 10,
+    children = {
+      wet.label { id = 'title', text = 'Big Mac - sample-accurate DAW' },
+
+      wet.stack {
+        spacing = 6,
+        children = {
+          wet.button {
+            id = 'play',
+            text = 'Play',
+            onclick = function(self)
+              wet.find('status').text = 'Playing'
+            end
+          },
+          wet.button {
+            id = 'stop',
+            text = 'Stop',
+            onclick = function(self)
+              wet.find('status').text = 'Stopped'
+            end
+          },
+        },
+      },
+
+      wet.label { id = 'status', text = 'Stopped' },
+      wet.label { id = 'info',  text = '0 tracks / 0 clips' },
+    },
+  },
+}

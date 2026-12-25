@@ -15,6 +15,28 @@
 
 #define YT_UPLOAD_URL "https://www.googleapis.com/upload/youtube/v3/videos"
 #define YT_OAUTH_URL "https://oauth2.googleapis.com/token"
+
+/* R207: the API base URLs are overridable at build time.
+ *
+ * These functions are NOT stubs - wb_youtube_upload is a 473-line uploader with
+ * resumable sessions, chunked transfer and exponential-backoff retries, and
+ * yt_refresh_access_token performs a real OAuth2 POST to Google. The old gate
+ * asserted "the stub returns 0" for a path that cannot return 0 without
+ * network access and valid credentials, so it failed for reasons that had
+ * nothing to do with the code under test.
+ *
+ * Overriding the base URL lets a hermetic test point the whole network path at
+ * a local file or a closed port, which is the difference between a test that
+ * measures behaviour and one that measures the presence of a network. The
+ * shipped default is unchanged. */
+#ifdef WB_YT_OAUTH_URL
+#undef YT_OAUTH_URL
+#define YT_OAUTH_URL WB_YT_OAUTH_URL
+#endif
+#ifdef WB_YT_UPLOAD_URL
+#undef YT_UPLOAD_URL
+#define YT_UPLOAD_URL WB_YT_UPLOAD_URL
+#endif
 #define YT_CHUNK_SIZE (4 * 1024 * 1024)  /* 4 MB chunks */
 
 typedef enum {
@@ -339,7 +361,23 @@ static int yt_upload_chunk(int64_t offset, uint8_t *data, size_t len, int64_t to
 
 int wb_youtube_set_credentials(const char *client_id, const char *client_secret,
                                 const char *refresh_token) {
-    if (!client_id || !client_secret) return -1;
+    /* R207: a NULL client_id/secret now CLEARS the credentials and returns 0.
+     *
+     * It used to return -1 and leave the struct untouched, which made
+     * has_credentials a latch with no reset: there is no other entry point
+     * (no clear, no logout), so once set, credentials could never be dropped.
+     * The only caller of this function in the tree is the gate, which called
+     * it with NULLs as a NULL-safety probe and silently did nothing.
+     *
+     * Clearing is the behaviour the call shape was already reaching for - it
+     * is how a caller de-authenticates - and it makes has_credentials a real
+     * flag. Returns 0 so "you are now logged out" is not reported as an error.
+     */
+    if (!client_id || !client_secret) {
+        memset(&g_creds, 0, sizeof(g_creds));
+        g_creds.has_credentials = 0;
+        return 0;
+    }
     strncpy(g_creds.client_id, client_id, sizeof(g_creds.client_id) - 1);
     strncpy(g_creds.client_secret, client_secret, sizeof(g_creds.client_secret) - 1);
     if (refresh_token)

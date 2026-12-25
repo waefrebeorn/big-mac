@@ -1296,7 +1296,25 @@ build/wb_test_svg_import: tests/test_svg_import.c $(CORE_OBJS)
 test_svg_import: build/wb_test_svg_import
 	./build/wb_test_svg_import
 
-build/wb_test_youtube_upload: tests/test_youtube_upload.c $(CORE_OBJS)
+# R207: this gate gets its OWN copy of wb_youtube_upload.o, built with the API
+# base URLs pointed at an unroutable address. The uploader is not a stub - it
+# is a 473-line resumable chunked uploader that performs a real OAuth2 POST -
+# so the old gate could only assert "returns 0" with a live network and real
+# credentials. Pointing the URLs at 127.0.0.1:1 makes any network attempt
+# fail fast and locally, so the gate measures the ERROR CONTRACT instead of the
+# presence of an internet connection.
+#
+# The override is confined to this one object; every other binary in the tree
+# links the normal build/src/wb_youtube_upload.o with the shipped URLs.
+YT_HERMETIC_FLAGS := -DWB_YT_OAUTH_URL='"http://127.0.0.1:1/oauth"' \
+                     -DWB_YT_UPLOAD_URL='"http://127.0.0.1:1/upload"'
+
+build/wb_test_youtube_upload.o: src/wb_youtube_upload.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(YT_HERMETIC_FLAGS) $(INC) -c $< -o $@
+
+build/wb_test_youtube_upload: tests/test_youtube_upload.c build/wb_test_youtube_upload.o \
+                             $(filter-out build/src/wb_youtube_upload.o,$(CORE_OBJS))
 	$(CXX) $(CXXFLAGS) $(INC) -o $@ $< $(filter %.o,$^) $(LIBS)
 test_youtube_upload: build/wb_test_youtube_upload
 	./build/wb_test_youtube_upload

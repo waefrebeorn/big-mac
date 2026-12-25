@@ -930,6 +930,59 @@ Source: 62 PD + 120+ commercials + 10 anime + 15 YouTube → 263 clips + 4 SFX =
 - The theme: a filter with memory, called twice, is not two filters. Same class as R177's
   stack buffers and R189's discarded setenv - a stateful primitive used as if it were pure.
 
+## R207 - a gate that asserted a stub, over code that was never a stub
+- `docs/R207-youtube-upload-not-a-stub.md`
+- The last failure in the suite, and the only gate never measured. Both failures
+  were labelled "(stub)" in the assertion message - a claim about the code made
+  in a test and never checked. IT IS FALSE.
+- wb_youtube_upload is 473 lines: resumable sessions, chunked transfer,
+  exponential-backoff retries, cancel support, progress reporting. And
+  yt_refresh_access_token does a real OAuth2 POST to
+  https://oauth2.googleapis.com/token via libcurl. Neither can return 0 without
+  a network and valid credentials, so the gate was asserting something about the
+  world rather than about the code.
+- WHAT ACTUALLY HAPPENED. "upload returns success" measured rc = -4: the
+  fixture did fopen("/tmp/test_upload.mp4","w") then fclose, leaving a ZERO-BYTE
+  file, and wb_youtube_upload correctly rejects that with
+  "if (file_size <= 0) return -4". "thumbnail set" measured rc = -2: that path
+  refreshes the access token, and with the fake credentials the refresh
+  correctly fails. Both failures were the TEST being wrong.
+- REPAIR 1: the API base URLs are now overridable at build time
+  (#ifdef WB_YT_OAUTH_URL / WB_YT_UPLOAD_URL). The gate links its OWN object
+  built with the URLs at http://127.0.0.1:1/, so any network attempt fails fast
+  and locally. Verified scoped:
+      shipped object: https://www.googleapis.com/... , https://oauth2.google...
+      gate object:    http://127.0.0.1:1/upload, http://127.0.0.1:1/oauth
+  The gate now gets a real diagnostic: rc=-5 and
+  'error: OAuth2 failed: HTTP 0 (Couldn't connect to server)'.
+- REPAIR 2: set_credentials(NULL, ...) now ACTUALLY CLEARS. It used to return
+  -1 and leave the struct untouched, which made has_credentials a LATCH WITH NO
+  RESET - no clear function, no logout, so credentials could never be dropped.
+  The gate's own NULL-safety tail called it with NULLs, which silently did
+  nothing and never checked the result. It is now the de-authentication path it
+  was reaching for, and returns 0 for "you are now logged out". This is a
+  deliberate BEHAVIOUR CHANGE; checked first that the only caller in the tree is
+  the gate.
+- 17 checks now, all with a value behind them: argument rejection BEFORE any file
+  or network access (-1), file-not-found (-3), empty file (-4, the old
+  fixture's case), no credentials (-2), a real 4096-byte file reaching the API
+  step and failing there (-5, NOT >= 0 - a value >= 0 would mean the gate had
+  reached the real endpoint), the failure being VISIBLE in the status string
+  rather than swallowed, cancel always succeeding, the thumbnail path NOT
+  claiming success without credentials, and NULL-buffer safety.
+- MUTATION 5/5: empty-file check dropped, credential check dropped, file-exists
+  code changed, NULL-credentials clear removed, thumbnail claiming success
+  without credentials. Each gives 17/1.
+- NOT done: THE UPLOAD SUCCESS PATH IS STILL NEVER EXECUTED - it cannot be
+  without a real network and real credentials, and that is correct, but it means
+  the chunk loop, the retry backoff, cancel-mid-upload and the complete-upload
+  branch have NO COVERAGE. They are the most intricate part of the file and the
+  least tested; a local HTTP server standing in for the endpoint would cover
+  them, and the URL override added here is the hook that makes it possible. The
+  error codes -1..-9 are still documented nowhere, which is why the old gate
+  guessed. The R206 transient is still undiagnosed. R205's 16 type collisions
+  unchanged.
+
 ## R206 - a gate that was checking `nonzero`, and a suite that could not explain itself
 - Full suite 179 passed / 1 failed. test_autoreframe fixed; test_youtube_upload
   is now the ONLY failure and the only gate never measured.

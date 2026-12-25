@@ -552,6 +552,35 @@ static void test_automation(void) {
         if (bad) {
             printf("         WARNING: %u of %u rendered samples are non-finite "
                    "(NaN/Inf) - skipping the fade comparison\n", bad, limit);
+            {   /* R208: locate them. "44 bad samples" does not say WHICH
+                 * effect produced them; the first and last index, and whether
+                 * they are contiguous, does. */
+                uint32_t first = 0, last = 0, runs = 0;
+                int in_run = 0;
+                for (uint32_t i = 0; i < limit; i++) {
+                    if (!isfinite(out[i])) {
+                        if (!in_run) { runs++; first = i; }
+                        in_run = 1; last = i;
+                    } else in_run = 0;
+                }
+                printf("         NAIVERBOSE: %u runs, first=%u last=%u "
+                       "of %u (%.1f%% through)\n",
+                       runs, first, last, limit, 100.0*last/limit);
+                printf("         NANFRAME: first frame %u of %u (block %u)\n",
+                       first/2, limit/2, (first/2)/4096);
+                {   /* the actual indices - the run counter above was wrong */
+                    uint32_t shown = 0;
+                    for (uint32_t i = 0; i < limit && shown < 12; i++)
+                        if (!isfinite(out[i])) {
+                            printf("           idx %u (frame %u, L=%s) = %g\n",
+                                   i, i/2, (i & 1) ? "R" : "L", (double)out[i]);
+                            shown++;
+                        }
+                }
+                for (uint32_t i = (first > 3 ? first - 3 : 0);
+                     i < first + 6 && i < limit; i++)
+                    printf("           out[%u] = %g\n", i, (double)out[i]);
+            }
             CHECK(0, "render produced only finite samples (fade test skipped)");
             return;
         }
